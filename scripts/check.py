@@ -1957,6 +1957,15 @@ esac""",
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(result.stdout, "__complete\nget\n\n:4\n")
 
+    def test_zsh_reload_finds_kubecolor_without_a_bin_link(self):
+        self.tool("kubectl", 'printf "%s\\n" "$*" >> "$HOME/kubectl.log"')
+        self.run_shell(
+            "zsh",
+            "jsh -r; eval 'kubectl __complete get'; "
+            "[[ $(command tail -1 \"$HOME/kubectl.log\") == '__complete get' ]]",
+            JSH_RUNTIME_DIR="",
+        )
+
     def test_kubecolor_reuses_kubectl_completion(self):
         self.tool(
             "kubectl",
