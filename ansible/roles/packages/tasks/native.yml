@@ -3,6 +3,20 @@
   ansible.builtin.package_facts:
     manager: auto
 
+- name: Installed desktop application packages are listed
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ role_path }}/files/desktop.sh"
+      - "{{ 'apt' if jsh_platform == 'debian' else 'dnf' }}"
+  environment: "{{ jsh_script_env }}"
+  register: packages_desktop_installed
+  changed_when: false
+  check_mode: false
+  when:
+    - jsh_update | bool
+    - "'all' in ansible_run_tags or 'packages' in ansible_run_tags"
+
 - name: ok
   ansible.builtin.debug:
     msg: "{{ item }}"
@@ -21,11 +35,41 @@
   vars:
     packages_native: "{{ packages_selected.apt | default(packages_selected.dnf | default([])) }}"
 
+- name: APT package index is refreshed
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+  when:
+    - jsh_platform == 'debian'
+    - jsh_update | bool
+    - not ansible_check_mode
+
+- name: Held APT packages are listed
+  ansible.builtin.command:
+    argv:
+      - apt-mark
+      - showhold
+  register: packages_held
+  changed_when: false
+  check_mode: false
+  when:
+    - jsh_platform == 'debian'
+    - jsh_update | bool
+
 - name: Native packages are up to date
   ansible.builtin.package:
-    name: "{{ packages_native | select('in', ansible_facts.packages) | list }}"
-    state: latest # noqa package-latest -- jsh update upgrades only the declared packages
+    name: "{{ packages_upgrade }}"
+    state: latest # noqa package-latest -- jsh update upgrades selected installed packages
   become: true
-  when: jsh_update | bool
+  when:
+    - jsh_update | bool
+    - packages_upgrade | length > 0
   vars:
-    packages_native: "{{ packages_selected.apt | default(packages_selected.dnf | default([])) }}"
+    packages_native: >-
+      {{ (packages_selected.apt | default(packages_selected.dnf | default([])))
+         | union(packages_desktop_installed.stdout_lines | default([])) }}
+    packages_upgrade: >-
+      {{ packages_native | select('in', ansible_facts.packages)
+         | difference(packages_held.stdout_lines | default([])
+                      | map('regex_replace', ':.*$', '') | list) }}

@@ -31,7 +31,12 @@
 
 - name: Flatpak apps are installed
   ansible.builtin.include_tasks: flatpak.yml
-  when: packages_selected.flatpak is defined and not jsh_mirrors_only | bool
+  when:
+    - not jsh_mirrors_only | bool
+    - >-
+      packages_selected.flatpak is defined or
+      (jsh_update | bool and jsh_platform != 'darwin' and
+       ('all' in ansible_run_tags or 'packages' in ansible_run_tags))
 
 - name: uv tools are installed
   ansible.builtin.include_tasks: uv.yml
