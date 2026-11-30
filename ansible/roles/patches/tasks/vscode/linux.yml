@@ -19,6 +19,8 @@
     patches_vscode_arch: "{{ 'arm64' if ansible_facts.architecture in ['aarch64', 'arm64'] else 'x64' }}"
     patches_vscode_api: https://update.code.visualstudio.com/api/update
     patches_vscode_current: "{{ (ansible_facts.packages.code | default([{}]))[0].version | default('') }}"
+    # Package versions carry a build suffix (1.148.0-1795526052); the API reports 1.148.0.
+    patches_vscode_installed: "{{ patches_vscode_current.split('-')[0] }}"
   when:
     - not jsh_mirrors_only | bool
     - (patches_vscode_current == '' and not jsh_update | bool) or (patches_vscode_current != '' and jsh_update | bool)
@@ -55,7 +57,7 @@
         mode: "0600"
       when: >-
         not ansible_check_mode
-        and patches_vscode_current is not search('^' ~ patches_vscode_release.json.productVersion ~ '$')
+        and patches_vscode_installed != patches_vscode_release.json.productVersion
       changed_when: false
 
     - name: VS Code
@@ -65,7 +67,7 @@
       register: patches_vscode_deb
       when: >-
         not ansible_check_mode and patches_vscode_channel == 'deb'
-        and patches_vscode_current != patches_vscode_release.json.productVersion
+        and patches_vscode_installed != patches_vscode_release.json.productVersion
 
     - name: VS Code
       ansible.builtin.dnf:
@@ -76,7 +78,7 @@
       register: patches_vscode_rpm
       when: >-
         not ansible_check_mode and patches_vscode_channel == 'rpm'
-        and patches_vscode_current != patches_vscode_release.json.productVersion
+        and patches_vscode_installed != patches_vscode_release.json.productVersion
 
     # Never restart VS Code here: it may host the session running this update.
     - name: VS Code upgrade waits for a manual restart
