@@ -437,7 +437,7 @@ command -v docker &>/dev/null && eval "$(docker completion zsh)"
 # shellcheck disable=SC1090  # Dynamic source from fzf
 command -v fzf &>/dev/null && source <(command fzf --zsh 2>/dev/null)
 # shellcheck disable=SC1090  # Dynamic source from kubectl
-command -v kubectl &>/dev/null && source <(kubectl completion zsh)
+command -v kubectl &>/dev/null && source <(command kubectl completion zsh)
 (( $+_comps[kubectl] )) && compdef kubecolor=kubectl
 # shellcheck disable=SC1090  # Dynamic source from task
 command -v task &>/dev/null && source <(task --completion zsh)
