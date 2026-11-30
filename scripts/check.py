@@ -5061,6 +5061,22 @@ class AnsibleChecks(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
 
+    def test_native_desktop_packages_are_discovered(self):
+        self.tool(
+            "dpkg-query",
+            "printf '%s\\n' 'chatgpt: /usr/share/applications/chatgpt.desktop' "
+            "'code, code-insiders: /usr/share/applications/code.desktop'",
+        )
+        result = subprocess.run(
+            ["bash", str(ROOT / "ansible/roles/packages/files/desktop.sh"), "apt"],
+            env=self.env | {"JSH_ROOT": str(ROOT), "JSH_OUTPUT": "plain"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["chatgpt", "code", "code-insiders"])
+
     def checkout(self):
         """Copy the parts of the checkout setup scripts read, so tests can change them."""
         root = self.home / "jsh"
@@ -6760,8 +6776,9 @@ exec /usr/bin/stat "$@"
             "flatpak",
             'case " $* " in\n'
             '  *" --version "*) echo "Flatpak 1.16.0" ;;\n'
-            '  *" remote-ls "*) echo "com.example.Outdated" ;;\n'
-            '  *" list "*) printf "%s\\n" com.example.Current com.example.Outdated ;;\n'
+            '  *" remote-ls "*) printf "%s\\n" com.example.Outdated com.example.External ;;\n'
+            '  *" list "*) printf "%s\\n" com.example.Current com.example.Outdated '
+            'com.example.External ;;\n'
             '  *" remotes "*) echo "flathub" ;;\n'
             '  *" update "*) touch "$HOME/flatpak-updated" ;;\n'
             "esac",
@@ -6794,6 +6811,7 @@ exec /usr/bin/stat "$@"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(["item", "ok", "com.example.Current"], events)
         self.assertIn(["item", "changed", "com.example.Outdated"], events)
+        self.assertIn(["item", "changed", "com.example.External"], events)
         self.assertIn(["item", "changed", "com.example.Missing"], events)
         self.assertFalse((self.home / "flatpak-updated").exists())
 
