@@ -1,10 +1,5 @@
 ---
-- name: notice
-  ansible.builtin.debug:
-    msg: "restart the XFCE panel to apply its settings: jsh update desktop"
-  listen: XFCE panel restarts
-  when: jsh_keep_apps | bool
-
+# The panel holds no user work, so it restarts even when jsh update keeps apps open.
 - name: XFCE panel restarts now
   ansible.builtin.command:
     argv:
@@ -15,7 +10,7 @@
   check_mode: false
   register: desktop_panel_restart
   listen: XFCE panel restarts
-  when: not jsh_keep_apps | bool and not ansible_check_mode
+  when: not ansible_check_mode
 
 - name: notice
   ansible.builtin.debug:
