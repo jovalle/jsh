@@ -16,13 +16,15 @@
       {%- endif -%}
   no_log: true
 
-# Skill repositories track their default branch; jsh update pulls them.
+# Skill repositories track their default branch; jsh update pulls them. Vendor clones are never
+# edited, so force discards phantom changes such as files committed against their .gitattributes.
 - name: Skill repositories are cloned # noqa: latest[git]
   ansible.builtin.git:
     repo: "{{ item.url }}"
     dest: "{{ agentics_skills_vendor }}/{{ item.name }}"
     depth: 1
     update: "{{ jsh_update | bool }}"
+    force: true
   loop: "{{ agentics_skills_repos }}"
   loop_control:
     label: "{{ item.name }}"
