@@ -334,7 +334,8 @@ fi
 # ---- Kubernetes ----
 
 if has kubectl; then
-  [[ -x "${JSH}/bin/kubecolor" ]] && alias kubectl='"${JSH}/bin/kubecolor"'
+  # shellcheck disable=SC2139 # Resolve the path when defining the alias so Zsh can highlight it.
+  [[ -x "${JSH}/bin/kubecolor" ]] && alias "kubectl=$(printf '%q' "${JSH}/bin/kubecolor")"
   alias k='kubectl'
   alias kx='kubectx 2>/dev/null || kubectl config get-contexts'
   alias kn='kubens 2>/dev/null || kubectl config set-context --current --namespace'
