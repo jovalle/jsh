@@ -435,7 +435,7 @@ kubecolor_format() {
         return paint(bold cyan, line)
       }
       colon = index(line, ":")
-      if (colon > 0 && substr(line, 1, colon - 1) ~ /^[[:space:]]*[[:alnum:]_.() /-]+$/) {
+      if (colon > 0 && substr(line, 1, colon - 1) ~ /^[[:space:]]*[[:alnum:]_.() \/-]+$/) {
         key = substr(line, 1, colon)
         value = substr(line, colon + 1)
         return paint(cyan, key) semantic(value)
