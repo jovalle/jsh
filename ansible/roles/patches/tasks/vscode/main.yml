@@ -39,7 +39,7 @@
         source: "{{ role_path }}/files/vscode/settings.json"
         values: >-
           {{ {} if not patches_vscode_zsh else
-             {'terminal.integrated.profiles.' ~ patches_vscode_key: {'zsh': {'path': patches_vscode_zsh}},
+             {'terminal.integrated.profiles.' ~ patches_vscode_key: {'zsh': {'path': 'zsh'}},
               'terminal.integrated.defaultProfile.' ~ patches_vscode_key: 'zsh'} }}
       when: patches_vscode_installed
 
