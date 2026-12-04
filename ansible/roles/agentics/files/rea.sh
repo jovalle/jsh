@@ -97,11 +97,11 @@ provision_node() {
     return 1
   fi
   mkdir -p -- "${NODE_HOME}"
-  rm -rf -- "${NODE_HOME}/.${version}"
+  rm -rf -- "${NODE_HOME:?}/.${version}"
   mkdir -- "${NODE_HOME}/.${version}"
   if ! tar -xzf "${staging}/${archive}" -C "${NODE_HOME}/.${version}" --strip-components 1 ||
     ! mv -- "${NODE_HOME}/.${version}" "${NODE_HOME}/${version}"; then
-    rm -rf -- "${staging}" "${NODE_HOME}/.${version}"
+    rm -rf -- "${staging}" "${NODE_HOME:?}/.${version}"
     jsh::fail "Node.js ${version} could not be unpacked into ${NODE_HOME}"
     return 1
   fi
