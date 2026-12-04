@@ -264,8 +264,9 @@ jsh::link() {
     mkdir -p -- "${destination%/*}"
     local staging
     staging=$(mktemp -d "${destination%/*}/.jsh.XXXXXXXX") || return
-    local -a replace=(mv -fT)
-    [[ ${JSH_PLATFORM} != darwin ]] || replace=(mv -fh)
+    local -a replace=(mv -fh)
+    # GNU mv replaces a link to a directory with -T; BSD mv with -h. Ask the mv on PATH.
+    ! mv --version >/dev/null 2>&1 || replace=(mv -fT)
     if ! ln -s -- "${source}" "${staging}/link" || ! "${replace[@]}" -- "${staging}/link" "${destination}"; then
       rm -rf -- "${staging}"
       return 1
