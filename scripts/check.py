@@ -5574,7 +5574,7 @@ print(json.dumps(problems))
             "                           data['packages_roles'])))\n"
         )
         self.assertEqual(
-            result, {"casks": ["visual-studio-code", "sublime-text", "helium-browser", "waterfox"]}
+            result, {"casks": ["helium-browser", "sublime-text", "visual-studio-code", "waterfox"]}
         )
 
     def test_merged_roles_never_end_the_role(self):
@@ -6941,7 +6941,7 @@ exec /usr/bin/stat "$@"
         ]
 
         xfce = (
-            "fontconfig xfce4-appfinder arc-theme papirus-icon-theme pavucontrol "
+            "arc-theme fontconfig papirus-icon-theme pavucontrol xfce4-appfinder "
             "xfce4-clipman-plugin xfce4-cpugraph-plugin xfce4-docklike-plugin "
             "xfce4-fsguard-plugin xfce4-genmon-plugin xfce4-netload-plugin "
             "xfce4-pulseaudio-plugin xfce4-screensaver xfce4-systemload-plugin "
@@ -7479,11 +7479,11 @@ exec /usr/bin/stat "$@"
 
     def test_linux_desktop_roles_keep_package_and_audio_contracts(self):
         common = [
-            "fontconfig",
-            "xfce4-appfinder",
             "arc-theme",
+            "fontconfig",
             "papirus-icon-theme",
             "pavucontrol",
+            "xfce4-appfinder",
             "xfce4-clipman-plugin",
             "xfce4-cpugraph-plugin",
             "xfce4-docklike-plugin",
