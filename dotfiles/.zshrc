@@ -414,6 +414,44 @@ _jsh_proxy() {
 }
 compdef _jsh_proxy proxy
 
+# Infisical project, folder, and key names from the vault hook.
+# _arguments passes compadd options first, so the kind (path or folder) is the last argument.
+_jsh_vault_names() {
+  local -a folders names expl
+  local line ret=1
+  for line in ${(f)"$("${JSH}/bin/vault" __complete "${@[-1]}" "${PREFIX}" 2>/dev/null)"}; do
+    if [[ ${line} == */ ]]; then folders+=("${line}"); else names+=("${line}"); fi
+  done
+  _wanted folders expl folder compadd "${@[1,-2]}" -S '' -a folders && ret=0
+  _wanted keys expl key compadd "${@[1,-2]}" -a names && ret=0
+  return ret
+}
+
+_jsh_vault() {
+  local -a commands help=('(- *)'{-h,--help}'[show help]')
+  if (( CURRENT == 2 )); then
+    commands=(
+      'set:store a value' 'get:show one value' 'list:list projects, folders, or keys'
+      'remove:delete one value' 'show:print a folder as JSON' 'inject:resolve references from stdin'
+      'login:log in to Infisical' 'status:check the login and project'
+    )
+    _describe -t commands 'vault command' commands
+    return
+  fi
+  shift words
+  (( CURRENT-- ))
+  case ${words[1]} in
+    set)
+      _arguments -s "${help[@]}" '(-p)-e[write the value in an editor]' \
+        '(-e)-p[hide the input and ask twice]' '1:path:_jsh_vault_names path'
+      ;;
+    get|remove) _arguments "${help[@]}" '1:path:_jsh_vault_names path' ;;
+    list|show) _arguments "${help[@]}" '1:folder:_jsh_vault_names folder' ;;
+    *) _arguments "${help[@]}" ;;
+  esac
+}
+compdef _jsh_vault vault
+
 # shellcheck disable=SC1090  # Vendored repository
 [[ -r "${JSH_VENDOR}/fzf-tab/fzf-tab.plugin.zsh" && -n ${commands[fzf]:-} ]] && \
   source "${JSH_VENDOR}/fzf-tab/fzf-tab.plugin.zsh"

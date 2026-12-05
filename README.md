@@ -47,34 +47,51 @@ needs an Apple Account signed in to the App Store and cached sudo credentials (`
 
 ### Commands
 
-| Command                         | Enhancement                                                                       |
-| ------------------------------- | --------------------------------------------------------------------------------- |
-| `git status`                    | Adds identity and branch notes and condenses file lists; `--raw` for plain output |
-| `git status -R [DIR]`           | Outside a repository, summarizes every repository below `DIR` (or `~/Projects`)   |
-| `git save`, `git load`          | Saves all uncommitted changes, or only `PATH ...`, to a secret gist; loads them   |
-| `git refresh`                   | Fetches origin and rebases onto the default branch                                |
-| `git create`, `git get`         | Creates or clones a project under `$GIT_BASE`                                     |
-| `git profile [NAME]`            | Switches identity, SSH key, and remotes from `local/git.json`                     |
-| `git profiles`                  | Lists Git profiles and marks the current identity                                 |
-| `git commits`                   | Browses formatted commit history                                                  |
-| `git commit`                    | Rejects `Co-authored-by` trailers in every repository, then runs its own hooks    |
-| `git handoff`                   | Carries unpushed commits to another workstation through Syncthing                 |
-| `j [QUERY]`                     | Jumps to the best frecency match; `j` alone picks a project, `j -c` opens VS Code |
-| `projects`                      | Summarizes the Git state of every tracked project and stack                       |
-| `ls`, `l`, `la`, `lt`, `tree`   | Uses `eza` with Git status and icons, falling back to `exa` or `ls`               |
-| `grep`                          | Colors matches and skips VCS, dependency, cache, and build directories            |
-| `kubectl`                       | Colorized through `kubecolor`; `kubectx` and `kubens` switch context/namespace    |
-| `nukem`                         | Clears finalizers from a namespace stuck terminating                              |
-| `jsh`                           | Opens this checkout's shell without installing anything                           |
-| `jsh init [-n] [-y]`            | Sources `local/init/*.zsh` in this shell; `-n` previews, `-y` never prompts       |
-| `jsh update [ROLE ...]`         | Runs `install.sh --update` and `scripts/configure.sh --update`, keeping apps open |
-| `jssh HOST`                     | Opens SSH with the jsh runtime shipped to a temporary directory on the host       |
-| `proxy`                         | Runs a command with HTTP/HTTPS proxy variables set                                |
-| `cafe`                          | Keeps the screen awake until stopped                                              |
-| `microphone`                    | Mutes the Elgato Wave:3 when it first appears in a desktop session                |
-| `colours`                       | Prints the 256-color palette                                                      |
-| `awk`, `sed`, `tar` (macOS)     | Use the GNU versions when installed                                               |
-| `cp`, `mv`, `rm`, `ln`, `mkdir` | Verbose and interactive; `mkdir` creates parents                                  |
+| Command                       | Enhancement                                                                         |
+| ----------------------------- | ----------------------------------------------------------------------------------- |
+| `git status`                  | Adds identity and branch notes and condenses file lists; `--raw` for plain output   |
+| `git status -R [DIR]`         | Outside a repository, summarizes every repository below `DIR` (or `~/Projects`)     |
+| `git save`, `git load`        | Saves all uncommitted changes, or only `PATH ...`, to a secret gist; loads them     |
+| `git refresh`                 | Fetches origin and rebases onto the default branch                                  |
+| `git create`, `git get`       | Creates or clones a project under `$GIT_BASE`                                       |
+| `git profile [NAME]`          | Switches identity, SSH key, and remotes from `local/git.json`                       |
+| `git profiles`                | Lists Git profiles and marks the current identity                                   |
+| `git commits`                 | Browses formatted commit history                                                    |
+| `git commit`                  | Rejects `Co-authored-by` trailers in every repository, then runs its own hooks      |
+| `git handoff`                 | Carries unpushed commits to another workstation through Syncthing                   |
+| `j [QUERY]`                   | Jumps to the best frecency match; `j` alone picks a project, `j -c` opens VS Code   |
+| `projects`                    | Summarizes the Git state of every tracked project and stack                         |
+| `ls`, `l`, `la`, `lt`, `tree` | Uses `eza` with Git status and icons, falling back to `exa` or `ls`                 |
+| `grep`                        | Colors matches and skips VCS, dependency, cache, and build directories              |
+| `kubectl`                     | Colorized through `kubecolor`; `kubectx` and `kubens` switch context/namespace      |
+| `nukem`                       | Clears finalizers from a namespace stuck terminating                                |
+| `jsh`                         | Opens the isolated checkout runtime without installing dotfiles                     |
+| `jsh init [-n] [-y]`          | Sources `local/init/*.zsh` in this shell; `-n` previews, `-y` never prompts         |
+| `jsh update [ROLE ...]`       | Runs `install.sh --update` and `scripts/configure.sh --update`, keeping apps open   |
+| `jssh HOST`                   | Opens SSH with the jsh runtime shipped to a temporary directory on the host         |
+| `proxy`                       | Runs a command with HTTP/HTTPS proxy variables set                                  |
+| `vault`                       | Reads and writes Infisical secrets with `PROJECT/PATH` and completes names with Tab |
+| `cafe`                        | Keeps the screen awake until stopped                                                |
+| `microphone`                  | Mutes the Elgato Wave:3 when it first appears in a desktop session                  |
+
+`vault list` lists projects. Use `vault list PROJECT/FOLDER` for folder and key names, and
+`vault get PROJECT/FOLDER/KEY` for a value. When `INFISICAL_PROJECT_ID` is set, bare paths and
+`vault list` use that project. Use `vault://PROJECT/PATH` to select a project explicitly.
+
+### Agent Quality Workflows
+
+The agentics role installs two local workflow skills alongside the selected third-party skills:
+
+- `project-verification` creates a project-specific verification skill covering startup, realistic
+  user flows, expected results, evidence, and cleanup.
+- `quality-gates` performs a separate post-change review for tests, code slop, structural slop, and
+  user-facing regressions.
+
+Use the verification skill before claiming a feature is complete, then run `quality-gates` in a
+separate review pass. Both workflows are read-only unless the user explicitly asks for changes.
+| `colours` | Prints the 256-color palette |
+| `awk`, `sed`, `tar` (macOS) | Use the GNU versions when installed |
+| `cp`, `mv`, `rm`, `ln`, `mkdir` | Verbose and interactive; `mkdir` creates parents |
 
 ## Layout
 
