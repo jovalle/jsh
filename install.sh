@@ -60,7 +60,7 @@ if [[ -z ${source_path} || ! -f ${source_path} || ! -d $(dirname -- "${source_pa
   printf '+ checkout  %s\n' "${target}"
   exec bash "${target}/install.sh" "$@"
 fi
-# Setup never reads input; the runtime handoff opens /dev/tty itself.
+# Setup never reads input.
 exec </dev/null
 JSH_ROOT=$(cd -- "$(dirname -- "${source_path}")" && pwd -P)
 export JSH_ROOT
@@ -76,24 +76,6 @@ if ((help)); then
   exit 0
 fi
 export JSH_PACKAGE_STATE=${JSH_TMP}/packages
-
-jsh::handoff() {
-  local request
-  if [[ -n ${JSH_RUNTIME_DIR:-} ]]; then
-    if [[ ${JSH_RELOAD_PID:-} =~ ^[0-9]+$ ]]; then
-      request=${JSH_RUNTIME_DIR}/reload-${JSH_RELOAD_PID}
-      if [[ -d ${request} ]] || mkdir -- "${request}"; then return; fi
-    fi
-    jsh::info 'Run "jsh reload" to refresh the current runtime'
-  elif [[ -t 1 && -t 2 ]]; then
-    jsh::info 'Opening the jsh runtime...'
-    env -u JSH_REPORT -u JSH_PACKAGE_STATE -u JSH_DRY_RUN \
-      -u JSH_UPDATE -u JSH_KEEP_APPS -u JSH_OUTPUT -u JSH_SESSION_START \
-      "${JSH_ROOT}/bin/jsh" </dev/tty
-  else
-    printf 'Run "$HOME/.local/bin/jsh" to open the runtime\n'
-  fi
-}
 
 export JSH_REPORT=${JSH_TMP}/report
 mkdir -p "${JSH_REPORT}"
@@ -170,4 +152,10 @@ done
 jsh::info 'Run "make configure" to set up apps, agents, and system settings'
 
 jsh::session_close 0
-if [[ ${JSH_DRY_RUN} != 1 ]]; then jsh::handoff; fi
+if [[ ${JSH_DRY_RUN} != 1 ]]; then
+  if [[ -n ${JSH_RUNTIME_DIR:-} ]]; then
+    jsh::info 'Run "jsh reload" to refresh the current runtime'
+  else
+    jsh::info 'Open a new terminal, or run "jsh reload" in a shell already using jsh'
+  fi
+fi

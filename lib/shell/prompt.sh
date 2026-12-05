@@ -10,7 +10,6 @@ _jsh_bash_prompt_escape() {
 _jsh_bash_capture_status() {
   _JSH_BASH_STATUS=$?
   _JSH_BASH_STATUS_SET=1
-  jsh::reload_pending
   return "${_JSH_BASH_STATUS}"
 }
 

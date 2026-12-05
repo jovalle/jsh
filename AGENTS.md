@@ -2,8 +2,8 @@
 
 jsh sets up a workstation (macOS, Debian-family Linux, RHEL-family Linux) with a Bash
 bootstrap and Ansible roles.
-This checkout is live: `install.sh` links each file under `dotfiles/` into `$HOME` and each
-`bin/` command into `~/.local/bin`, so edits take effect on the developer's machine immediately.
+This checkout is live: `install.sh` links the managed dotfiles into `$HOME` and the `jsh`
+launcher into `~/.local/bin`. Installed Bash and Zsh add the checkout's `bin/` to `PATH`.
 
 This is the only agent instruction file in this repository. Do not create `CLAUDE.md`,
 `GEMINI.md`, or `.github/copilot-instructions.md`. Agent skills come from the `agentics` role.
