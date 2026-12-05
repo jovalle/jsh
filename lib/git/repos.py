@@ -5,8 +5,11 @@ With -l, each repository with changes also lists its files the way status.py con
 Without DIR, a directory holding no repositories falls back to $GIT_BASE (default ~/Projects).
 Rows use the prompt's git symbols and colors, and shrink to fit the terminal like the prompt does.
 
-Usage: repos.py --branch COLOR [OPTIONS]. Lists the branches of each repository directly below
-the current directory with `git branch --list OPTIONS`, so it never creates or deletes one.
+Usage: repos.py --branch COLOR [OPTIONS]. Without OPTIONS, prints one line per repository directly
+below the current directory: its branch and upstream distance, or for a detached HEAD a tag there,
+a branch there, or the commit. In a jkp stack, the refs stack.yaml pins or bases it on win ties.
+With OPTIONS, lists each repository's `git branch --list OPTIONS`; it never creates or deletes one.
+Inside a work tree without OPTIONS, prints its `git branch` naming a detached HEAD that way.
 """
 
 import concurrent.futures
@@ -32,19 +35,36 @@ INDENT = "  "
 NAME_MIN = 6
 BRANCH_MIN = 4
 BRANCH_MAX = 24
+REF_MAX = 40
+DEFAULT_BRANCHES = ("main", "master")
 
-# Same as dotfiles/.zshrc.
+# Same as dotfiles/.zshrc, without the prompt's "git:" and "tag:" labels.
 ICONS = {
-    "nerdfont-v3": {"branch": "\uf126 ", "ahead": "⇡", "behind": "⇣"},
-    "unicode": {"branch": "", "ahead": "⇡", "behind": "⇣"},
-    "ascii": {"branch": "", "ahead": "^", "behind": "v"},
+    "nerdfont-v3": {
+        "branch": "\uf126 ",
+        "tag": "\uf02b ",
+        "commit": "\uf417 ",
+        "ahead": "⇡",
+        "behind": "⇣",
+    },
+    "unicode": {"branch": "", "tag": "tag ", "commit": "@", "ahead": "⇡", "behind": "⇣"},
+    "ascii": {"branch": "", "tag": "tag ", "commit": "@", "ahead": "^", "behind": "v"},
 }
 COLORS = {
     "directory": "1;38;2;0;191;255",
     "clean": "38;2;95;255;0",
     "modified": "38;2;255;215;0",
     "untracked": "38;2;0;215;255",
+    "tag": "38;2;215;135;255",
     "error": "38;2;255;59;48",
+}
+# How `git branch` paints each kind of HEAD: (icon, color).
+HEADS = {
+    "branch": ("branch", "clean"),
+    "detached": ("branch", "untracked"),
+    "tag": ("tag", "tag"),
+    "commit": ("commit", "modified"),
+    "error": ("", "error"),
 }
 # Status columns after the name and branch, in prompt order: (key, symbol, color).
 MARKS = (
@@ -95,7 +115,7 @@ def git_output(git, repo, *args):
 def parse(text) -> dict[str, Any]:
     """Returns the summary dict for `git status --porcelain=v2 --branch --show-stash` output."""
     info: dict[str, Any] = dict.fromkeys(("ahead", "behind") + tuple(key for key, _, _ in MARKS), 0)
-    info.update(branch="", state="")
+    info.update(branch="", state="", kind="branch")
     oid = ""
     for line in text.splitlines():
         words = line.split(" ")
@@ -113,7 +133,7 @@ def parse(text) -> dict[str, Any]:
         elif words[0] in ("u", "?"):
             info["conflicted" if words[0] == "u" else "untracked"] += 1
     if not info["branch"] or info["branch"] == "(detached)":
-        info["branch"] = "@" + oid[:7]
+        info.update(branch=oid[:7], kind="commit")
     return info
 
 
@@ -147,8 +167,11 @@ def operation(gitdir):
     return f"{label} {current}/{total}" if current.isdigit() and total.isdigit() else label
 
 
-def summarize(git, repo):
-    """Returns a dict describing repo's branch, upstream distance, changes, state, and stashes."""
+def summarize(git, repo, wanted=()):
+    """Returns a dict describing repo's HEAD, upstream distance, changes, state, and stashes.
+
+    A detached HEAD is named as resolve() names it, preferring the refs in wanted.
+    """
     result = git_output(
         git,
         repo,
@@ -165,6 +188,10 @@ def summarize(git, repo):
         info.update(branch="", error=lines[0] if lines else "git status failed")
         return info
     info = parse(result.stdout)
+    if info["kind"] == "commit":
+        kind, ref, _ = resolve(git, repo, list(wanted))
+        if kind != "error":
+            info.update(kind=kind, branch=ref)
     gitdir = git_output(git, repo, "rev-parse", "--absolute-git-dir").stdout.strip()
     if gitdir:
         info["state"] = operation(Path(gitdir))
@@ -268,23 +295,29 @@ class Table:
         symbol, color = next((s, c) for k, s, c in MARKS if k == key)
         return self.paint(COLORS[color], f"{symbol}{info[key]}") if info[key] else ""
 
+    def mark(self, info):
+        """Returns (icon, SGR code) for the kind of HEAD in info, as `git branch` paints it."""
+        icon, color = HEADS[info.get("kind", "branch")]
+        return self.icons.get(icon, ""), COLORS[color]
+
     def fit(self, names, branches, fixed, width):
-        """Returns (icon, name size, branch size): the widest layout within width.
+        """Returns (icon size, name size, branch size): the widest layout within width.
 
         The branch column is as wide as the longest branch that fits, or as wide as it can be,
         up to BRANCH_MAX, when a longer one has to be cut. Names shorten only when even a
         BRANCH_MIN column will not fit, and the column disappears when that is still too narrow.
+        Icons are left out (size 0) when they would not fit.
         """
-        icon = self.icons["branch"]
+        icon = max(len(self.mark(row[1])[0]) for row in self.rows)
         name_size, longest = max(map(len, names)), max(map(len, branches))
-        if fixed + name_size + len(GAP) + len(icon) + longest > width:
-            icon = ""
+        if fixed + name_size + len(GAP) + icon + longest > width:
+            icon = 0
         room = width - fixed - len(GAP)
         while room - name_size < BRANCH_MIN and name_size > NAME_MIN:
             name_size -= 1
         room = min(room - name_size, BRANCH_MAX)
         if room < BRANCH_MIN:
-            return "", max(NAME_MIN, min(max(map(len, names)), width - fixed)), 0
+            return 0, max(NAME_MIN, min(max(map(len, names)), width - fixed)), 0
         fitting = max((len(b) for b in branches if len(b) <= room), default=0)
         return icon, name_size, room if fitting < longest else fitting
 
@@ -302,34 +335,42 @@ class Table:
             fixed = len(INDENT) + widths[0] + len(GAP)
         layout = self.fit(names, branches, fixed, width)
         out = []
-        for name, branch, cells in zip(names, branches, status):
-            row = [INDENT + GAP.join(self.parts(name, branch, cells, widths, layout))]
+        for (name, info), cells in zip(self.rows, status):
+            branch = info["branch"]
+            if info.get("error"):
+                size = layout[1]
+                text = self.paint(COLORS["directory"], abbreviate(name, size).ljust(size))
+                text += GAP + self.paint(COLORS["error"], reason(info["error"]))
+                out.append([clip(INDENT + text, width)])
+                continue
+            row = [INDENT + GAP.join(self.parts(name, info, cells, widths, layout))]
             if branch and len(branch) > layout[2]:
-                row.append(self.overflow(branch, layout, width))
+                row.append(self.overflow(info, layout, width))
             out.append([clip(line.rstrip(), width) for line in row])
         return out
 
-    def overflow(self, branch, layout, width):
+    def overflow(self, info, layout, width):
         """Returns the line under a row whose branch was cut or left out."""
-        icon, name_size, branch_size = layout
+        icon_size, name_size, branch_size = layout
+        icon, color = self.mark(info)
         if not branch_size:
-            return INDENT * 2 + self.paint(COLORS["clean"], self.icons["branch"] + branch)
+            return INDENT * 2 + self.paint(color, icon + info["branch"])
         # The leading … sits just left of the cut branch above, shifted left to fit.
-        text = "…" + branch
-        start = len(INDENT + GAP) + name_size + len(icon) - 1
+        text = "…" + info["branch"]
+        start = len(INDENT + GAP) + name_size + icon_size - 1
         start = max(len(INDENT) * 2, min(start, width - len(text)))
-        return " " * start + self.paint(COLORS["clean"], text)
+        return " " * start + self.paint(color, text)
 
-    def parts(self, name, branch, cells, widths, layout):
+    def parts(self, name, info, cells, widths, layout):
         """Returns the padded, painted cells of one row."""
-        icon, name_size, branch_size = layout
+        icon_size, name_size, branch_size = layout
+        icon, color = self.mark(info)
         out = [self.paint(COLORS["directory"], abbreviate(name, name_size).ljust(name_size))]
         if branch_size:
+            branch = info["branch"]
             cut = branch if len(branch) <= branch_size else branch[: branch_size - 1] + "…"
-            text = icon + cut
-            out.append(
-                self.paint(COLORS["clean"], text) + " " * (branch_size + len(icon) - len(text))
-            )
+            text = (icon if icon_size else "") + cut
+            out.append(self.paint(color, text) + " " * (branch_size + icon_size - len(text)))
         return out + [cell + " " * (size - visible(cell)) for cell, size in zip(cells, widths)]
 
 
@@ -337,20 +378,6 @@ def reason(error):
     """Returns git's error without its fatal: prefix or the parent-directory boilerplate."""
     error = re.sub(r"^(fatal|error): ", "", error)
     return re.sub(r" \(or any of the parent directories\).*$", "", error)
-
-
-def wrap(words, width, prefix):
-    """Returns words joined by ", " in lines no wider than width, after prefix."""
-    lines, line = [], prefix
-    for number, word in enumerate(words):
-        piece = word + ("," if number < len(words) - 1 else "")
-        if line.strip() and len(line) + 1 + len(piece) > width:
-            lines.append(line)
-            line = INDENT + piece
-        else:
-            line += (" " if line.strip() else "") + piece
-    lines.append(line)
-    return lines
 
 
 def arguments(args):
@@ -405,51 +432,205 @@ def main(argv):
     if not repos:
         note(f"No repositories in {tilde(root)}")
         return 0
-    report(root, repos, paint, note, color if long else None)
+    report(root, repos, paint, color if long else None)
     return 0
 
 
-def report(root, repos, paint, note, long=None):
-    """Prints the header, a row per repository with changes, then broken and clean ones folded.
+def report(root, repos, paint, long=None):
+    """Prints the header, then a row per repository: its HEAD, changes, or why git failed.
 
     long, when not None, is the color flag for the file lists printed under each changed row.
     """
     git = os.environ.get("JSH_GIT_BIN", "git")
-    width = shutil.get_terminal_size().columns
+    width = shutil.get_terminal_size().columns or 80
     indent = INDENT * 2
+    pins, keys = stack(root)
 
     def inspect(repo):
-        info = summarize(git, repo)
+        info = summarize(git, repo, wanted_refs(repo, pins, keys))
         skip = long is None or clean(info) or info.get("error")
         files = [] if skip else details(git, repo, long, width - len(indent))
         return info, files
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         infos, files = zip(*pool.map(inspect, repos))
-    count = "1 repo" if len(repos) == 1 else f"{len(repos)} repos"
-    print(paint(COLORS["directory"], tilde(root)) + paint("2", f" ({count})"))
+    summary = ["1 repo" if len(repos) == 1 else f"{len(repos)} repos"]
+    summary += [f"{key} {keys[key]}" for key in ("branch", "base") if keys.get(key)]
+    print(paint(COLORS["directory"], tilde(root)) + paint("2", f" ({', '.join(summary)})"))
     names = [str(repo.relative_to(root)) for repo in repos]
-    rows = list(zip(names, infos, files))
-    dirty = [(name, info) for name, info, _ in rows if not clean(info) and not info.get("error")]
-    listed = [lines for _, info, lines in rows if not clean(info) and not info.get("error")]
-    broken: dict[str, list[str]] = {}
-    for name, info, _ in rows:
-        if info.get("error"):
-            broken.setdefault(reason(info["error"]), []).append(name)
-    tidy = [name for name, info, _ in rows if clean(info)]
-    if dirty:
-        for row, lines in zip(Table(dirty, paint, mode()).lines(width), listed):
-            print("\n".join(row + [indent + line for line in lines]))
-    for error, group in broken.items():
-        for line in wrap(group, width, f"{len(group)} {error}:"):
-            print(paint(COLORS["error"], line))
-    if tidy:
-        for line in wrap(tidy, width, f"{len(tidy)} clean:"):
-            note(line)
+    table = Table(list(zip(names, infos)), paint, mode())
+    for row, lines in zip(table.lines(width), files):
+        print("\n".join(row + [indent + line for line in lines]))
+
+
+def scalar(text):
+    """Returns a plain YAML scalar without its trailing comment, blanks, or quotes, as jkp does."""
+    text = re.sub(r"\s#.*", "", text).strip()
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1]
+    return text
+
+
+def stack(root):
+    """Returns (pins, keys) from root's jkp stack.yaml, or its legacy key=value .jkp.
+
+    pins maps each pinned repository to its REF; keys holds the stack's flat keys, such as
+    branch and base. Both are empty outside a stack.
+    """
+    keys: dict[str, str] = {}
+    entries: list[str] = []
+    if (root / "stack.yaml").is_file():
+        listing = False
+        for line in read_first(root / "stack.yaml").splitlines():
+            if re.fullmatch(r"\s*(#.*)?", line):
+                continue
+            item = re.fullmatch(r"\s*-\s+(.*)", line)
+            if item:
+                entries += [scalar(item[1])] if listing else []
+                continue
+            pair = re.fullmatch(r"([a-z]+):(.*)", line)
+            if not pair:
+                continue
+            keys[pair[1]] = value = scalar(pair[2])
+            listing = pair[1] == "repos"
+            if listing and value.startswith("[") and value.endswith("]"):
+                entries += [scalar(entry) for entry in value[1:-1].split(",") if scalar(entry)]
+    elif (root / ".jkp").is_file():
+        for line in read_first(root / ".jkp").splitlines():
+            key, _, value = line.partition("=")
+            keys[key] = value
+        entries = keys.get("repos", "").split()
+    pins = dict(entry.split("@", 1) for entry in entries if "@" in entry)
+    return pins, keys
+
+
+def pick(names, wanted):
+    """Returns the first of wanted found in names, else the first name."""
+    return next((name for name in wanted if name in names), names[0])
+
+
+def resolve(git, repo, wanted):
+    """Returns (kind, ref, note) for repo's HEAD; kind is a HEADS key.
+
+    A branch notes its upstream distance as "ahead N, behind N" or "gone". A detached HEAD names
+    a tag there, else a branch there, else its commit and the nearest tag below it.
+    """
+    branch = git_output(git, repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if branch.returncode == 0:
+        name = branch.stdout.strip()
+        track = git_output(
+            git, repo, "for-each-ref", "--format=%(upstream:track,nobracket)", f"refs/heads/{name}"
+        )
+        return "branch", name, track.stdout.strip()
+    oid = git_output(git, repo, "rev-parse", "--short", "HEAD")
+    if oid.returncode != 0:
+        lines = oid.stderr.strip().splitlines()
+        return "error", "", reason(lines[-1]) if lines else "no commit"
+    refs = git_output(
+        git,
+        repo,
+        "for-each-ref",
+        "--points-at=HEAD",
+        "--sort=-version:refname",
+        "--format=%(refname)",
+        "refs/tags",
+        "refs/heads",
+        "refs/remotes",
+    ).stdout.split()
+    tags = [ref.removeprefix("refs/tags/") for ref in refs if ref.startswith("refs/tags/")]
+    if tags:
+        more = f"+{len(tags) - 1} more" if len(tags) > 1 else ""
+        return "tag", pick(tags, wanted), more
+    names = [ref.removeprefix("refs/heads/") for ref in refs if ref.startswith("refs/heads/")]
+    names += [
+        ref.removeprefix("refs/remotes/")
+        for ref in refs
+        if ref.startswith("refs/remotes/") and not ref.endswith("/HEAD")
+    ]
+    if names:
+        return "detached", pick(names, wanted + [f"origin/{name}" for name in wanted]), "detached"
+    described = git_output(git, repo, "describe", "--tags").stdout.strip()
+    nearest = re.fullmatch(r"(.+)-(\d+)-g[0-9a-f]+", described)
+    note = f"{nearest[2]} past {nearest[1]}" if nearest else "detached"
+    return "commit", oid.stdout.strip(), note
+
+
+def annotate(kind, note, icons):
+    """Returns (text, SGR code) for the note after a HEAD from resolve()."""
+    if kind == "branch" and note and note != "gone":
+        ahead, behind = (re.search(rf"{word} (\d+)", note) for word in ("ahead", "behind"))
+        text = icons["behind"] + behind[1] if behind else ""
+        text += icons["ahead"] + ahead[1] if ahead else ""
+        return text, COLORS["clean"]
+    return ("upstream gone" if note == "gone" else note), (
+        COLORS["error"] if kind == "error" else "2"
+    )
+
+
+def wanted_refs(repo, pins, keys):
+    """Returns the refs worth naming at repo's HEAD: its stack pin, the stack's branch and base,
+    then the usual default branches."""
+    wanted = [pins[repo.name]] if repo.name in pins else []
+    return wanted + [keys[key] for key in ("branch", "base") if keys.get(key)] + [*DEFAULT_BRANCHES]
+
+
+def heads(root, repos, paint, icons, width):
+    """Prints a header, then one line per repository: its name, HEAD, and a note."""
+    git = os.environ.get("JSH_GIT_BIN", "git")
+    pins, keys = stack(root)
+
+    def inspect(repo):
+        return resolve(git, repo, wanted_refs(repo, pins, keys))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        found = list(pool.map(inspect, repos))
+    summary = ["1 repo" if len(repos) == 1 else f"{len(repos)} repos"]
+    summary += [f"{key} {keys[key]}" for key in ("branch", "base") if keys.get(key)]
+    print(paint(COLORS["directory"], tilde(root)) + paint("2", f" ({', '.join(summary)})"))
+    names = [str(repo.relative_to(root)) for repo in repos]
+    refs = [icons.get(HEADS[kind][0], "") + ref if ref else "" for kind, ref, _ in found]
+    ref_size = min(max(map(len, refs)), REF_MAX)
+    name_size = max(map(len, names))
+    name_size = max(NAME_MIN, min(name_size, width - len(INDENT + GAP * 2) - ref_size - 1))
+    failed = False
+    for name, ref, (kind, _, note) in zip(names, refs, found):
+        failed = failed or kind == "error"
+        ref = ref if len(ref) <= ref_size else ref[: ref_size - 1] + "…"
+        parts = [paint(COLORS["directory"], abbreviate(name, name_size).ljust(name_size))]
+        parts.append(paint(COLORS[HEADS[kind][1]], ref) + " " * (ref_size - len(ref)))
+        note, tone = annotate(kind, note, icons)
+        line = INDENT + GAP.join(parts)
+        room = width - visible(line) - len(GAP)
+        if note and room > 1:
+            note = note if len(note) <= room else note[: room - 1] + "…"
+            line += GAP + paint(tone, note)
+        print(clip(line.rstrip(), width))
+    return 1 if failed else 0
+
+
+def current(git, top, color, paint, icons):
+    """Prints `git branch` for the repository at top, naming a detached HEAD's tag or branch."""
+    pins, keys = stack(top.parent)
+    kind, ref, note = resolve(git, top, wanted_refs(top, pins, keys))
+    listing = git_output(git, top, "branch", "--color=always" if color else "--no-color")
+    sys.stderr.write(listing.stderr)
+    for line in listing.stdout.splitlines():
+        plain = SGR.sub("", line)
+        if kind not in ("branch", "error") and re.fullmatch(
+            r"\* \((HEAD detached (at|from) .+|no branch)\)", plain
+        ):
+            text, tone = annotate(kind, note, icons)
+            line = "* " + paint(COLORS[HEADS[kind][1]], icons.get(HEADS[kind][0], "") + ref)
+            line += GAP + paint(tone, text) if text else ""
+        print(line)
+    return listing.returncode
 
 
 def branches(argv):
-    """Prints each repository's `git branch` listing under its name; returns the exit code."""
+    """Prints each repository's HEAD, or with options its `git branch` listing; returns the code.
+
+    Inside a work tree, prints that repository's `git branch` with its detached HEAD named.
+    """
     color = argv[:1] == ["true"]
     args = argv[1:]
     git = os.environ.get("JSH_GIT_BIN", "git")
@@ -457,17 +638,25 @@ def branches(argv):
     def paint(code, text):
         return f"\033[{code}m{text}\033[0m" if color and code and text else text
 
+    top = git_output(git, Path.cwd(), "rev-parse", "--show-toplevel").stdout.strip()
+    if top and not args:
+        return current(git, Path(top), color, paint, mode())
+    if git_output(git, Path.cwd(), "rev-parse", "--git-dir").returncode == 0:
+        os.execv(git, [git, "branch", *args])
     root = Path.cwd().resolve()
     repos = find(root, False)
     if not repos:
         print("fatal: not a git repository, and no repositories below it", file=sys.stderr)
         return 128
-    mode = [] if "--show-current" in args else ["--list"]
+    if not args:
+        width = shutil.get_terminal_size().columns or 80
+        return heads(root, repos, paint, mode(), width)
+    mode_args = [] if "--show-current" in args else ["--list"]
     if not any(arg == "--no-color" or arg.startswith("--color") for arg in args):
-        mode.append("--color=always" if color else "--no-color")
+        mode_args.append("--color=always" if color else "--no-color")
 
     def listing(repo):
-        return git_output(git, repo, "branch", *mode, *args)
+        return git_output(git, repo, "branch", *mode_args, *args)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(listing, repos))
