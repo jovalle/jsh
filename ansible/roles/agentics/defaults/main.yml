@@ -10,6 +10,8 @@ agentics_instructions:
   - "{{ agentics_home }}/.gemini/GEMINI.md"
 agentics_helium: "{{ agentics_home }}/Library/Application Support/net.imput.helium"
 agentics_native_hosts: "{{ agentics_home }}/.codex/chrome-native-hosts-v2.json"
+agentics_mintlify_docs: https://mintlify.com/docs/mcp
+agentics_mintlify_admin: https://mcp.mintlify.com
 
 # antigravity: Linux gets Google's App tarball and agy CLI; macOS gets both from casks.
 agentics_antigravity_data: "{{ lookup('ansible.builtin.env', 'XDG_DATA_HOME') or agentics_home ~ '/.local/share' }}"
@@ -51,6 +53,7 @@ agentics_skills_repos:
   - {name: humanizer, url: "https://github.com/blader/humanizer.git"}
   - {name: impeccable, url: "https://github.com/pbakaus/impeccable.git"}
   - {name: mattpocock-skills, url: "https://github.com/mattpocock/skills.git"}
+  - {name: mintlify, url: "https://github.com/mintlify/docs.git"}
   - {name: openai-skills, url: "https://github.com/openai/skills.git"}
   - {name: stop-slop, url: "https://github.com/hardikpandya/stop-slop.git"}
   - {name: superpowers, url: "https://github.com/obra/superpowers.git"}
@@ -91,6 +94,7 @@ agentics_skills_links:
   - {source: mattpocock-skills/skills/productivity/grilling, name: grilling} # grill-me loads it
   - {source: mattpocock-skills/skills/productivity/handoff, name: handoff}
   - {source: mattpocock-skills/skills/productivity/teach, name: teach}
+  - {source: mintlify/agent-context/context/skills/mintlify, name: mintlify}
   - {source: openai-skills/skills/.curated/gh-address-comments, name: gh-address-comments}
   - {source: openai-skills/skills/.curated/gh-fix-ci, name: gh-fix-ci}
   - {source: stop-slop, name: stop-slop}

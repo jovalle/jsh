@@ -48,6 +48,13 @@
     values:
       $schema: https://opencode.ai/config.json
       autoupdate: true
+      mcp:
+        mintlify:
+          type: remote
+          url: "{{ agentics_mintlify_docs }}"
+        mintlify-admin:
+          type: remote
+          url: "{{ agentics_mintlify_admin }}"
     absent:
       - - mcp
         - notion
@@ -65,6 +72,8 @@
     - {section: null, option: check_for_update_on_startup, value: "true"}
     - {section: desktop, option: open-link-in-target-preference, value: '"external-browser"'}
     - {section: desktop, option: open-local-url-in-target-preference, value: '"external-browser"'}
+    - {section: mcp_servers.mintlify, option: url, value: '"{{ agentics_mintlify_docs }}"'}
+    - {section: mcp_servers.mintlify-admin, option: url, value: '"{{ agentics_mintlify_admin }}"'}
   loop_control:
     label: "{{ item.option }} is {{ item.value }}"
   check_mode: true
