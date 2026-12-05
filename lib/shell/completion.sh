@@ -249,6 +249,35 @@ _jsh_proxy_complete() {
 }
 complete -o bashdefault -o default -F _jsh_proxy_complete proxy
 
+_jsh_vault_complete() {
+  local cur=${COMP_WORDS[COMP_CWORD]} i command='' kind='' count=0
+  COMPREPLY=()
+  for ((i = 1; i < COMP_CWORD; i++)); do
+    if [[ -z ${command} ]]; then
+      [[ ${COMP_WORDS[i]} == -* ]] || command=${COMP_WORDS[i]}
+    elif [[ ${COMP_WORDS[i]} != -* ]]; then
+      count=$((count + 1))
+    fi
+  done
+  if [[ -z ${command} ]]; then
+    _jsh_reply 'set get list remove show inject login status -h --help' "${cur}"
+  elif [[ ${cur} == -* ]]; then
+    [[ ${command} != set ]] || _jsh_reply '-e -p' "${cur}"
+    _jsh_reply '-h --help' "${cur}"
+  elif [[ ${count} == 0 ]]; then
+    case ${command} in
+      set | get | remove) kind=path ;;
+      list | show) kind=folder ;;
+      *) return 0 ;;
+    esac
+    # shellcheck disable=SC2154  # JSH is exported by the rc
+    _jsh_reply "$("${JSH}/bin/vault" __complete "${kind}" "${cur}" 2>/dev/null)" "${cur}"
+  fi
+  # Folders keep the cursor after the slash; everything else ends the word.
+  for i in "${!COMPREPLY[@]}"; do [[ ${COMPREPLY[i]} == */ ]] || COMPREPLY[i]+=' '; done
+}
+complete -o nospace -F _jsh_vault_complete vault
+
 # Reuse kubectl's completion for the kubecolor wrapper.
 declare -F __start_kubectl >/dev/null && complete -o default -F __start_kubectl kubecolor
 

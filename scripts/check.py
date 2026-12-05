@@ -74,6 +74,55 @@ def write_group_sources(checkout, groups):
     site.write_text("---\n- hosts: localhost\n  gather_facts: false\n  tasks:\n" + "".join(tasks))
 
 
+# A fake Infisical API for bin/vault: prints its port, logs each query, and accepts only "fresh".
+VAULT_API = r"""
+import http.server, json, sys, urllib.parse
+TREE = {"/": (["app"], []), "/app": (["section"], ["password"]), "/app/section": ([], ["token"])}
+PROJECTS = [
+    {"id": "project", "name": "Example", "slug": "example-abc"},
+    {"id": "other", "name": "Other", "slug": "other-def"},
+]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        with open(sys.argv[1], "a") as log:
+            log.write(json.dumps(query) + "\n")
+        if self.headers.get("Authorization") != "Bearer fresh":
+            return self.reply(401, {"error": "UnauthorizedError"})
+        if url.path == "/api/v1/workspace":
+            return self.reply(200, {"workspaces": PROJECTS})
+        if query.get("projectId") not in {project["id"] for project in PROJECTS}:
+            return self.reply(404, {"message": "Project not found"})
+        path = query.get("path") or query.get("secretPath")
+        folders, keys = TREE.get(path, ([], []))
+        if url.path == "/api/v2/folders":
+            return self.reply(200, {"folders": [{"name": name} for name in folders]})
+        hidden = query.get("viewSecretValue") == "false"
+        matches = TREE.items() if query.get("recursive") == "true" else [(path, (folders, keys))]
+        return self.reply(200, {"secrets": [
+            {"secretKey": key, "secretPath": folder,
+             "secretValue": "" if hidden else ("x" if query["projectId"] == "project" else "y"),
+             "type": "shared"} for folder, (_, keys) in matches for key in keys
+        ]})
+
+    def reply(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+"""
+
 class ShellChecks(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="jsh-shell-")
@@ -2173,6 +2222,158 @@ esac"""
                 [[ ${COMPREPLY[*]} == --dry-run ]] || exit 5
             fi
         """)
+
+    def vault_api(self):
+        """Serve a fake Infisical API from a child process; return the request log path."""
+        log = self.home / "requests"
+        server = subprocess.Popen(
+            ["python3", "-c", VAULT_API, str(log)],
+            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
+        )
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.wait, 10)
+        self.addCleanup(server.kill)
+        port = server.stdout.readline().strip()
+        # The stub CLI hands out a token only after `infisical login` has run.
+        self.tool("infisical", """echo "$*" >> "$HOME/infisical-calls"
+case "$*" in
+  "user get token"*) [ -e "$HOME/session" ] && echo fresh || exit 1 ;;
+  "login status"*) [ -e "$HOME/session" ] && echo '{"sessions": [{"status": "authenticated", "email": "a@example.org", "organizationName": "Org"}]}' ;;
+  login*) touch "$HOME/session" ;;
+esac""")
+        self.env |= {
+            "INFISICAL_DOMAIN": f"http://127.0.0.1:{port}",
+            "INFISICAL_PROJECT_ID": "project",
+            "NO_COLOR": "1",
+        }
+        return log
+
+    def test_vault_without_a_terminal_reports_the_missing_login(self):
+        self.vault_api()
+        result = subprocess.run(
+            [str(ROOT / "bin/vault"), "list"],
+            env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (1, "", "✕ Not logged in to Infisical\n! Run `vault login`\n"),
+        )
+        hook = subprocess.run(
+            [str(ROOT / "bin/vault"), "__complete", "path", ""],
+            env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual((hook.returncode, hook.stdout, hook.stderr), (0, "", ""))
+        self.assertNotIn("login\n", (self.home / "infisical-calls").read_text())
+
+    def test_vault_resolves_project_prefixes_and_completes_from_the_same_project(self):
+        log = self.vault_api()
+        env = self.env.copy()
+        del env["INFISICAL_PROJECT_ID"]
+        (self.home / ".infisical.yaml").write_text("vault:\n  project-id: other\n")
+        (self.home / "session").touch()
+        for args, expected in (
+            (("list",), "example/\nother/\n"),
+            (("list", "example"), "app/\n"),
+            (("get", "example/app/section/token"), "x"),
+            (("get", "example-abc/app/password"), "x"),
+            (("show", "other/app"), '{"password": "y"}'),
+            (("__complete", "path", "ex"), "example/\n"),
+            (("__complete", "path", "example/app/section/"), "example/app/section/token\n"),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [str(ROOT / "bin/vault"), *args], cwd=self.home, env=env,
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, ""))
+        queries = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertIn({"projectId": "project", "environment": "prod", "path": "/app/section"}, queries)
+        self.assertEqual(queries[-1]["viewSecretValue"], "false")
+
+        unresolved = subprocess.run(
+            [str(ROOT / "bin/vault"), "get", "app/password"], cwd=self.home, env=env,
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual((unresolved.returncode, unresolved.stdout), (1, ""))
+        self.assertIn("No Infisical project named app", unresolved.stderr)
+
+    def test_vault_environment_project_keeps_relative_paths_and_allows_an_explicit_uri(self):
+        self.vault_api()
+        (self.home / "session").touch()
+        for path, expected in (("app/password", "x"), ("vault://other/app/password", "y")):
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    [str(ROOT / "bin/vault"), "get", path], cwd=self.home, env=self.env,
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, ""))
+
+    def test_vault_inject_resolves_named_projects_once_each(self):
+        log = self.vault_api()
+        (self.home / "session").touch()
+        result = subprocess.run(
+            [str(ROOT / "bin/vault"), "inject"], cwd=self.home, env=self.env,
+            input="{{ vault://example/app/password }} {{ vault://example-abc/app/section/token }} "
+                  "{{ vault://other/app/password }} {{ vault://<project>/app/password }}",
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "x x y x", ""))
+        queries = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual(len(queries), 3)
+        self.assertCountEqual(
+            [query["projectId"] for query in queries if query.get("recursive") == "true"],
+            ["project", "other"],
+        )
+
+    def test_vault_logs_in_on_a_terminal_then_completes_names(self):
+        log = self.vault_api()
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.execve(str(ROOT / "bin/vault"), ["vault", "list", "app"], self.env)
+        shown = bytearray()
+        while True:
+            try:
+                chunk = os.read(terminal, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            shown += chunk
+        os.close(terminal)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0, shown)
+        self.assertEqual(
+            shown.decode().replace("\r\n", "\n"),
+            "! Not logged in to Infisical\n✓ Logged in to Infisical as a@example.org (Org)\n"
+            "section/\npassword\n",
+        )
+        self.assertNotIn('"viewSecretValue": "true"', log.read_text())
+        for kind, prefix, expected in (
+            ("path", "", "app/\n"),
+            ("path", "app/", "app/section/\napp/password\n"),
+            ("path", "app/section/", "app/section/token\n"),
+            ("folder", "app/", "app/section/\n"),
+        ):
+            with self.subTest(kind=kind, prefix=prefix):
+                hook = subprocess.run(
+                    [str(ROOT / "bin/vault"), "__complete", kind, prefix],
+                    env=self.env, capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual((hook.returncode, hook.stdout, hook.stderr), (0, expected, ""))
+        self.each_shell("""
+            if [[ -n ${ZSH_VERSION:-} ]]; then
+                [[ $_comps[vault] == _jsh_vault ]] || exit 1
+            else
+                COMP_WORDS=(vault s); COMP_CWORD=1; _jsh_vault_complete
+                [[ $(printf '%s|' "${COMPREPLY[@]}") == 'set |show |status |' ]] || exit 1
+                COMP_WORDS=(vault get app/); COMP_CWORD=2; _jsh_vault_complete
+                [[ $(printf '%s|' "${COMPREPLY[@]}") == 'app/section/|app/password |' ]] || exit 2
+                COMP_WORDS=(vault set -); COMP_CWORD=2; _jsh_vault_complete
+                [[ $(printf '%s|' "${COMPREPLY[@]}") == '-e |-p |-h |--help |' ]] || exit 3
+                COMP_WORDS=(vault get app/password a); COMP_CWORD=3; _jsh_vault_complete
+                (( ${#COMPREPLY[@]} == 0 )) || exit 4
+            fi
+        """, **self.env)
 
     def test_sessionless_redirect_disables_tty_color(self):
         code = r"""

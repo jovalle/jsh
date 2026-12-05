@@ -1,0 +1,785 @@
+#!/usr/bin/env python3
+"""Manage secrets in Infisical projects."""
+
+import argparse
+import codecs
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from functools import cache
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import output  # noqa: E402
+
+CLI_ENV = {**os.environ, "INFISICAL_DISABLE_UPDATE_CHECK": "true"}
+INSTALL = "Run `brew install infisical`, or `make configure packages` in the jsh checkout"
+NOT_LINKED = "Run `vault list` to see projects, or set INFISICAL_PROJECT_ID"
+VAULT_URI = "vault://"
+
+# Decoration goes to stderr so stdout carries only values, names, and JSON.
+COLOR = (
+    os.environ.get("JSH_PLAIN_OUTPUT") != "1"
+    and os.environ.get("TERM") != "dumb"
+    and "NO_COLOR" not in os.environ
+    and {"always": True, "never": False}.get(os.environ.get("JSH_COLOR"), sys.stderr.isatty())
+)
+
+# Completion and `vault status` turn this off: they never prompt or log in.
+INTERACTIVE = True
+TIMEOUT = 30
+RETRIES = 2
+
+
+class Problem(Exception):
+    """A failure reported as `✕ MESSAGE`, followed by `! HINT` when there is one."""
+
+    def __init__(self, message, hint=None):
+        super().__init__(message)
+        self.hint = hint
+
+
+class LoggedOut(Problem):
+    """No usable Infisical login."""
+
+
+class Missing(Problem):
+    """Infisical has no such folder."""
+
+
+def sgr(code, text):
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+def say(text, end="\n"):
+    print(text, end=end, file=sys.stderr, flush=True)
+
+
+def item(kind, text):
+    for line in output.format_item(kind, text, color=COLOR):
+        say(line)
+
+
+def config_file():
+    """The nearest .infisical.yaml, here or in a parent directory, as the infisical CLI finds it."""
+    try:
+        here = Path.cwd()
+    except OSError:
+        return None
+    for directory in (here, *here.parents):
+        if (directory / ".infisical.yaml").is_file():
+            return directory / ".infisical.yaml"
+    return None
+
+
+def setting(text, key):
+    match = re.search(rf"^\s+{key}:\s*['\"]?([^'\"\s]+)['\"]?\s*$", text, re.M)
+    return match.group(1) if match else None
+
+
+def configure():
+    """Same precedence as the infisical CLI: environment first, then .infisical.yaml."""
+    global CONFIG, DEFAULT_PROJECT, LINKED_PROJECT, ENVIRONMENT, DOMAIN, DOMAIN_SET
+    CONFIG = config_file()
+    try:
+        text = CONFIG.read_text() if CONFIG else ""
+    except OSError:
+        text = ""
+    DEFAULT_PROJECT = os.environ.get("INFISICAL_PROJECT_ID")
+    LINKED_PROJECT = setting(text, "project-id")
+    ENVIRONMENT = os.environ.get("INFISICAL_ENVIRONMENT") or setting(text, "environment") or "prod"
+    domain = os.environ.get("INFISICAL_DOMAIN") or setting(text, "domain")
+    DOMAIN_SET = bool(domain)
+    DOMAIN = re.sub(r"/api$", "", (domain or "https://app.infisical.com").rstrip("/"))
+
+
+configure()
+
+
+def send(method, path, payload=None, bearer=None, project=None):
+    """Send JSON over the API without exposing request or response bodies in errors."""
+    headers = {"Content-Type": "application/json"}
+    if bearer:
+        headers["Authorization"] = "Bearer " + bearer
+    body = json.dumps(payload).encode() if payload is not None else None
+    for attempt in range(RETRIES + 1):
+        req = urllib.request.Request(DOMAIN + path, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+                return json.load(response)
+        except ValueError:
+            raise Problem(f"Cannot use the Infisical API at {DOMAIN}", "Check INFISICAL_DOMAIN") from None
+        except urllib.error.HTTPError as error:
+            # Error bodies name the failure; they never carry secret values.
+            text = error.read(65536)
+            try:
+                details = json.loads(text)
+                kind, message = details.get("error", ""), details.get("message", "")
+            except (ValueError, AttributeError):
+                kind, message = "", ""
+            if error.code == 429 and attempt < RETRIES:
+                wait = re.search(rb"try again in (\d+) seconds", text)
+                seconds = min(int(wait.group(1)) + 1, 65) if wait else 30
+                item("info", f"Infisical rate limit reached; retrying in {seconds}s")
+                time.sleep(seconds)
+                continue
+            if error.code == 401 or kind == "TokenError":
+                raise LoggedOut("Infisical rejected the saved login", "Run `vault login`") from None
+            if error.code == 403:
+                target = f"project {project}" if project else "the requested resource"
+                raise Problem(f"Infisical denied access to {target}",
+                              "Ask for a role in the project, or run `vault login` with another account") from None
+            if error.code == 404 and kind == "SecretPathNotFound":
+                raise Missing("Infisical has no such folder") from None
+            if error.code == 404 and project and str(message).startswith("Environment"):
+                raise Problem(f"Infisical project {project} has no {ENVIRONMENT} environment",
+                              "Set INFISICAL_ENVIRONMENT, or the environment in .infisical.yaml") from None
+            if error.code == 404 and project and "project" in str(message).lower():
+                raise Problem(f"Infisical has no project {project}", NOT_LINKED) from None
+            if error.code == 404 and project:
+                raise Problem("Infisical has no such folder or value") from None
+            raise Problem(f"Infisical returned HTTP {error.code}") from None
+        except (urllib.error.URLError, OSError):
+            raise Problem(f"Cannot connect to {DOMAIN}", "Check the network, or set INFISICAL_DOMAIN") from None
+    raise Problem("Infisical rate limit reached", "Try again in a minute")
+
+
+def cli():
+    path = shutil.which("infisical")
+    if not path:
+        raise Problem("The Infisical CLI is not installed", INSTALL)
+    return path
+
+
+def can_prompt():
+    if not INTERACTIVE or not sys.stderr.isatty():
+        return False
+    try:
+        with open("/dev/tty", "rb"):
+            return True
+    except OSError:
+        return False
+
+
+def on_terminal(command):
+    """Run an infisical command on the terminal, keeping vault's stdout clean."""
+    with open("/dev/tty", "r+b", buffering=0) as tty:
+        return subprocess.run(command, stdin=tty, stdout=tty, stderr=tty, env=CLI_ENV, check=False).returncode
+
+
+def account():
+    """`EMAIL (ORGANIZATION)` of the infisical CLI's active login, or None."""
+    try:
+        run = subprocess.run([cli(), "login", "status", "--json", "--silent"], capture_output=True, text=True,
+                             timeout=TIMEOUT, stdin=subprocess.DEVNULL, env=CLI_ENV)
+        sessions = json.loads(run.stdout).get("sessions") or []
+    except (Problem, OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        return None
+    for entry in sessions:
+        if isinstance(entry, dict) and entry.get("status") == "authenticated":
+            who = entry.get("email") or entry.get("profile") or "this account"
+            org = entry.get("organizationName")
+            return f"{who} ({org})" if org else who
+    return None
+
+
+def login():
+    global TOKEN
+    if not can_prompt():
+        raise LoggedOut("Logging in to Infisical needs a terminal", "Run `vault login` from a terminal")
+    command = [cli(), "login"]
+    if DOMAIN_SET:
+        command += ["--domain", DOMAIN]
+    if on_terminal(command):
+        raise LoggedOut("Infisical login did not finish", "Run `vault login` to try again")
+    TOKEN = None
+    who = account()
+    item("ok", f"Logged in to Infisical as {who}" if who else "Logged in to Infisical")
+
+
+TOKEN = None
+SOURCE = None
+
+
+def token():
+    """INFISICAL_TOKEN or universal-auth credentials when set, otherwise the infisical CLI login."""
+    global TOKEN, SOURCE
+    if TOKEN:
+        return TOKEN
+    client_id = os.environ.get("INFISICAL_CLIENT_ID", "")
+    client_secret = os.environ.get("INFISICAL_CLIENT_SECRET", "")
+    if os.environ.get("INFISICAL_TOKEN"):
+        SOURCE, TOKEN = "token", os.environ["INFISICAL_TOKEN"]
+    elif client_id and client_secret:
+        SOURCE = "identity"
+        TOKEN = send("POST", "/api/v1/auth/universal-auth/login", {
+            "clientId": client_id, "clientSecret": client_secret
+        })["accessToken"]
+    else:
+        SOURCE = "cli"
+        try:
+            # No stdin: without a session the CLI would otherwise start its own login prompt.
+            run = subprocess.run([cli(), "user", "get", "token", "--plain", "--silent"],
+                                 capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL,
+                                 env=CLI_ENV)
+        except (OSError, subprocess.TimeoutExpired):
+            raise Problem("Cannot run the Infisical CLI", "Run `brew reinstall infisical`") from None
+        if run.returncode or not run.stdout.strip():
+            raise LoggedOut("Not logged in to Infisical", "Run `vault login`")
+        TOKEN = run.stdout.strip()
+    return TOKEN
+
+
+def request(method, path, payload=None, *, project=None):
+    """Call the API, logging in once on a terminal when the saved login is missing or rejected."""
+    try:
+        return send(method, path, payload, token(), project)
+    except LoggedOut as error:
+        if SOURCE == "token":
+            raise Problem("Infisical rejected INFISICAL_TOKEN",
+                          "Set a valid INFISICAL_TOKEN, or unset it to use `vault login`") from None
+        if SOURCE == "identity":
+            raise Problem("Infisical rejected INFISICAL_CLIENT_ID and INFISICAL_CLIENT_SECRET",
+                          "Check the machine identity's credentials") from None
+        if not can_prompt():
+            raise
+        item("drift", str(error))
+        login()
+    return send(method, path, payload, token(), project)
+
+
+@cache
+def projects():
+    """Secret Manager projects visible to the active Infisical login."""
+    return request("GET", "/api/v1/workspace?type=secret-manager")["workspaces"]
+
+
+def matching_projects(name):
+    ids = {entry["id"] for entry in projects() if entry["id"] == name}
+    if ids:
+        return ids
+    folded = name.casefold()
+    return {entry["id"] for entry in projects()
+            if folded in (entry["slug"].casefold(), entry["name"].casefold())}
+
+
+def project_id(name):
+    matches = matching_projects(name)
+    if not matches:
+        raise Problem(f"No Infisical project named {name}", "Run `vault list` to see available projects")
+    if len(matches) > 1:
+        raise Problem(f"Multiple Infisical projects match {name}", "Use the project ID or run `vault list`")
+    return next(iter(matches))
+
+
+def project_names():
+    names = set()
+    for entry in projects():
+        for name in (entry["name"].casefold(), entry["slug"], entry["id"]):
+            if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) and matching_projects(name) == {entry["id"]}:
+                names.add(name + "/")
+                break
+    return sorted(names)
+
+
+def project_path(path, *, folders=False):
+    """Resolve a qualified path, or a relative path when the environment supplies the project."""
+    absolute = path.startswith(VAULT_URI)
+    if DEFAULT_PROJECT and not absolute:
+        return DEFAULT_PROJECT, path
+    name, _, relative = path.removeprefix(VAULT_URI).partition("/")
+    if not name or name in (".", "..") or (not folders and not relative):
+        forms = "PROJECT[/FOLDER]" if folders else "PROJECT/PATH"
+        raise Problem(f"Invalid path {path}", f"Use {forms}, or set INFISICAL_PROJECT_ID")
+    return project_id(name), relative
+
+
+def shown(path):
+    return path.strip("/") or "/"
+
+
+def folder_path(title, name):
+    return "/" + "/".join(x for x in (title, name) if x)
+
+
+def subfolders(project, path):
+    query = urllib.parse.urlencode({"projectId": project, "environment": ENVIRONMENT, "path": path})
+    try:
+        return request("GET", "/api/v2/folders?" + query, project=project).get("folders", [])
+    except Missing:
+        raise Missing(f"Folder {shown(path)} does not exist in {ENVIRONMENT}") from None
+
+
+def ensure_folder(project, title, name):
+    parent = "/"
+    for part in (title, name):
+        if not part:
+            continue
+        if not any(folder.get("name") == part for folder in subfolders(project, parent)):
+            request("POST", "/api/v2/folders", {
+                "projectId": project, "environment": ENVIRONMENT, "path": parent, "name": part,
+            }, project=project)
+        parent = parent.rstrip("/") + "/" + part
+
+
+REFERENCE = re.compile(r"{{\s*(vault://[^}\s]+)\s*}}")
+
+
+def key_name(label):
+    key = re.sub(r"[^A-Za-z0-9_]", "_", label)
+    return "_" + key if not key or key[0].isdigit() else key
+
+
+def secrets(project, path, recursive=False, values=True):
+    """Shared secrets in one folder, or in the folder and all below it, in one request."""
+    query = {"projectId": project, "environment": ENVIRONMENT, "secretPath": path,
+             "expandSecretReferences": "false", "includeImports": "false"}
+    if recursive:
+        query["recursive"] = "true"
+    if not values:
+        query["viewSecretValue"] = "false"
+    try:
+        result = request("GET", "/api/v4/secrets?" + urllib.parse.urlencode(query), project=project)
+    except Missing:
+        raise Missing(f"Folder {shown(path)} does not exist in {ENVIRONMENT}") from None
+    return [entry for entry in result.get("secrets", []) if entry.get("type", "shared") == "shared"]
+
+
+def value(entry):
+    if entry.get("secretValueHidden"):
+        raise Problem(f"Infisical hides the value of {entry['secretKey']}",
+                      "Ask for a project role that can read secret values")
+    return entry["secretValue"]
+
+
+def read_folder(project, path):
+    return {entry["secretKey"]: value(entry) for entry in secrets(project, path)}
+
+
+def reference_parts(reference):
+    name, _, path = reference.removeprefix(VAULT_URI).partition("/")
+    parts = path.split("/")
+    if not name or name in (".", "..") or len(parts) not in (2, 3) or any(
+        not part or part in (".", "..") for part in parts
+    ):
+        raise Problem("Invalid Infisical reference: " + reference)
+    project = (DEFAULT_PROJECT or LINKED_PROJECT) if name == "<project>" else project_id(name)
+    if not project:
+        raise Problem(f"No project configured for {reference}", "Use vault://PROJECT/PATH or set INFISICAL_PROJECT_ID")
+    return project, "/" + "/".join(parts[:-1]), key_name(parts[-1])
+
+
+def inject(text):
+    """Replace references using one recursive secrets read per project."""
+    references = sorted({m.group(1) for m in REFERENCE.finditer(text)})
+    grouped = {}
+    for reference in references:
+        project, path, key = reference_parts(reference)
+        grouped.setdefault(project, []).append((reference, path, key))
+    missing = []
+    values = {}
+    for project, lookups in grouped.items():
+        entries = {(entry["secretPath"], entry["secretKey"]): entry
+                   for entry in secrets(project, "/", recursive=True)}
+        for reference, path, key in lookups:
+            if (path, key) not in entries:
+                missing.append(reference)
+            else:
+                values[reference] = value(entries[path, key])
+    if missing:
+        raise Problem("Missing Infisical references: " + ", ".join(missing))
+    return REFERENCE.sub(lambda match: values[match.group(1)], text)
+
+
+PATH_FORMS = "KEY, ITEM/FIELD, or ITEM/SECTION/FIELD"
+
+
+def split(path):
+    """KEY means field `value` of item KEY; otherwise ITEM/FIELD or ITEM/SECTION/FIELD."""
+    parts = path.split("/")
+    if len(parts) > 3 or any(not part or part in (".", "..") for part in parts):
+        raise Problem(f"Invalid path {path}", f"Use {PATH_FORMS}")
+    if len(parts) == 1:
+        parts.append("value")
+    return parts if len(parts) == 3 else (parts[0], None, parts[1])
+
+
+def get(path):
+    project, relative = project_path(path)
+    title, name, label = split(relative)
+    try:
+        entries = read_folder(project, folder_path(title, name))
+    except Missing:
+        entries = {}
+    if key_name(label) not in entries:
+        raise missing_value(path, relative)
+    return entries[key_name(label)]
+
+
+def missing_value(path, relative):
+    where = path.rpartition("/")[0] if "/" in relative else path
+    return Problem(f"{path} does not exist in {ENVIRONMENT}",
+                   f"List the folder with `vault list {shlex.quote(where)}`")
+
+
+def page(path, text):
+    """Show a value in less on the alternate screen, so it never lands in terminal scrollback."""
+    # A clean LESS drops user options such as -F and -X, which would print short values to the terminal.
+    env = {key: val for key, val in os.environ.items() if not key.startswith("LESS")}
+    env.update(LESS="", LESSSECURE="1", LESSHISTFILE="-")
+    prompt = re.sub(r"([?:.%\\])", r"\\\1", path) + " (press q to close)"
+    # less handles Ctrl-C itself; ignoring it here keeps Python from killing less mid-screen.
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        subprocess.run(["less", "-Ps" + prompt], input=(text + "\n").encode(), env=env, check=False)
+    except OSError:
+        raise Problem("less is not installed", f"Pipe the value instead: `vault get {path} | cat`") from None
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def folder(path):
+    path = path.strip("/")
+    if path and any(part in ("", ".", "..") for part in path.split("/")):
+        raise Problem(f"Invalid folder {path}")
+    return "/" + path
+
+
+def show(path):
+    project, relative = project_path(path, folders=True)
+    return read_folder(project, folder(relative))
+
+
+def listing(project, path):
+    """Folder and key names only; values never leave Infisical."""
+    path = folder(path)
+    names = sorted(f["name"] + "/" for f in subfolders(project, path))
+    return names + sorted(entry["secretKey"] for entry in secrets(project, path, values=False))
+
+
+def confirm(prompt):
+    # Unbuffered binary: a text-mode "r+" open fails on a terminal because it is not seekable.
+    with open("/dev/tty", "r+b", buffering=0) as tty:
+        tty.write(prompt.encode())
+        return tty.readline().decode(errors="replace").strip().lower() in ("y", "yes")
+
+
+def edit():
+    """Value written in $VISUAL/$EDITOR (vim by default) through a private temporary file."""
+    editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vim")
+    descriptor, name = tempfile.mkstemp(prefix="vault-")
+    os.close(descriptor)
+    try:
+        status = subprocess.run([*editor, name], check=False).returncode
+        if status:
+            raise Problem(f"{editor[0]} exited with status {status}")
+        return Path(name).read_text().removesuffix("\n")
+    finally:
+        os.unlink(name)
+
+
+def masked(prompt):
+    """Read a line from the terminal, echoing a bullet per character."""
+    with open("/dev/tty", "r+b", buffering=0) as tty:
+        fd = tty.fileno()
+        saved, mode = termios.tcgetattr(fd), termios.tcgetattr(fd)
+        mode[3] &= ~(termios.ECHO | termios.ICANON)
+        mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        chars = []
+        tty.write(prompt.encode())
+        termios.tcsetattr(fd, termios.TCSAFLUSH, mode)
+        try:
+            while True:
+                data = os.read(fd, 1)
+                if not data or (data == b"\x04" and not chars):
+                    raise EOFError
+                char = decoder.decode(data)
+                if char in ("\r", "\n"):
+                    return "".join(chars)
+                if char in ("\x7f", "\b") and chars:
+                    chars.pop()
+                    tty.write(b"\b \b")
+                elif char == "\x15":  # Ctrl-U
+                    tty.write(b"\b \b" * len(chars))
+                    chars.clear()
+                elif char.isprintable() and char:
+                    chars.append(char)
+                    tty.write("•".encode())
+        finally:
+            termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+            tty.write(b"\n")
+
+
+def label(text):
+    return sgr(1, text + ":") + " "
+
+
+def secret(mode):
+    if not sys.stdin.isatty():
+        value = sys.stdin.read().removesuffix("\n")
+    elif mode == "edit":
+        value = edit()
+    elif mode == "password":
+        value = masked(label("Value"))
+        if value != masked(label("Confirm value")):
+            raise Problem("Values do not match")
+    else:
+        say(label("Value"), end="")
+        value = input()
+    if not value:
+        raise Problem("Value cannot be empty")
+    return value
+
+
+def put(path, mode):
+    """Store one value, asking before overwriting a different one."""
+    project, relative = project_path(path)
+    title, name, field = split(relative)
+    directory, key = folder_path(title, name), key_name(field)
+    where = path if "/" in relative else f"{path}/value"
+    # Read first, so a missing login or project surfaces before the value is typed.
+    try:
+        old = read_folder(project, directory).get(key)
+    except Missing:
+        old = None
+    item("info", f"{where} in the Infisical {ENVIRONMENT} environment")
+    new = secret(mode)
+    if old == new:
+        item("ok", f"{where} is current")
+        return
+    if old is not None:
+        if not sys.stdin.isatty():
+            raise Problem(f"{where} already has a different value", "Run `vault set` on a terminal to overwrite it")
+        if not confirm(f"{sgr(33, '!')} {sgr(1, where)} has a different value. Overwrite? [y/N] "):
+            item("info", f"{where} left unchanged")
+            return
+    ensure_folder(project, title, name)
+    request("PATCH" if old is not None else "POST", "/api/v4/secrets/" + urllib.parse.quote(key, safe=""), {
+        "projectId": project, "environment": ENVIRONMENT, "secretPath": directory,
+        "secretValue": new, "skipMultilineEncoding": True, "type": "shared",
+    }, project=project)
+    item("changed" if old is not None else "added", f"{where} {'changed' if old is not None else 'added'}")
+
+
+def remove(path):
+    project, relative = project_path(path)
+    title, name, field = split(relative)
+    directory, key = folder_path(title, name), key_name(field)
+    where = path if "/" in relative else f"{path}/value"
+    try:
+        exists = key in {entry["secretKey"] for entry in secrets(project, directory, values=False)}
+    except Missing:
+        exists = False
+    if not exists:
+        raise missing_value(path, relative)
+    if not sys.stdin.isatty():
+        raise Problem(f"Removing {where} needs a terminal to confirm")
+    if not confirm(f"{sgr(33, '!')} Remove {sgr(1, where)} from Infisical {ENVIRONMENT}? [y/N] "):
+        item("info", f"{where} left unchanged")
+        return
+    request("DELETE", "/api/v4/secrets/" + urllib.parse.quote(key, safe=""), {
+        "projectId": project, "environment": ENVIRONMENT, "secretPath": directory, "type": "shared",
+    }, project=project)
+    item("removed", f"{where} removed")
+
+
+def status():
+    """Report the login, the linked project, and whether the environment answers; never prompt."""
+    global INTERACTIVE
+    INTERACTIVE = False
+    healthy = True
+    if os.environ.get("INFISICAL_TOKEN"):
+        item("info", "Using INFISICAL_TOKEN")
+    elif os.environ.get("INFISICAL_CLIENT_ID") and os.environ.get("INFISICAL_CLIENT_SECRET"):
+        item("info", "Using the machine identity in INFISICAL_CLIENT_ID")
+    else:
+        who = account()
+        if not who:
+            item("drift", "Not logged in to Infisical")
+            item("notice", "Run `vault login`")
+            return 1
+        item("ok", f"Logged in to Infisical as {who}")
+    project = DEFAULT_PROJECT or LINKED_PROJECT
+    if not project:
+        item("drift", "No Infisical project is linked to " + output._display_path(str(Path.cwd())))
+        item("notice", NOT_LINKED)
+        return 1
+    source = "INFISICAL_PROJECT_ID" if DEFAULT_PROJECT else output._display_path(str(CONFIG))
+    item("ok", f"Project {project} linked by {source}")
+    try:
+        subfolders(project, "/")
+        item("ok", f"Environment {ENVIRONMENT} is reachable at {DOMAIN}")
+    except Problem as error:
+        item("fail", str(error))
+        if error.hint:
+            item("notice", error.hint)
+        healthy = False
+    return 0 if healthy else 1
+
+
+def complete(kind, prefix):
+    """Print completion candidates for PREFIX; names only, and silent when anything fails."""
+    global INTERACTIVE, TIMEOUT, RETRIES
+    INTERACTIVE, TIMEOUT, RETRIES = False, 5, 0
+    if kind not in ("path", "folder"):
+        return
+    base = VAULT_URI if prefix.startswith(VAULT_URI) else ""
+    try:
+        project = DEFAULT_PROJECT
+        if base or not project:
+            name, slash, prefix = prefix.removeprefix(VAULT_URI).partition("/")
+            if not slash:
+                for candidate in project_names():
+                    if candidate.startswith(name.casefold()):
+                        print(base + candidate)
+                return
+            project = project_id(name)
+            base += name + "/"
+        parent = prefix.rpartition("/")[0]
+        depth = len(parent.split("/")) if parent else 0
+        if kind == "path" and depth > 2:
+            return
+        names = listing(project, parent)
+    except (Problem, OSError, ValueError, KeyError):
+        return
+    if parent:
+        base += parent + "/"
+    for name in names:
+        is_folder = name.endswith("/")
+        # A path names a field inside an item, so the root offers items, and sections stop at depth 2.
+        if kind == "folder" and not is_folder:
+            continue
+        if kind == "path" and (depth == 0 and not is_folder or depth == 2 and is_folder):
+            continue
+        print(base + name)
+
+
+class Help(argparse.HelpFormatter):
+    """Sentence-case usage, with subcommands listed directly under Commands."""
+
+    def add_usage(self, usage, actions, groups, prefix=None):
+        super().add_usage(usage, actions, groups, "Usage: " if prefix is None else prefix)
+
+    def _format_action(self, action):
+        text = super()._format_action(action)
+        return text.split("\n", 1)[1] if action.nargs == argparse.PARSER else text
+
+    def _iter_indented_subactions(self, action):
+        yield from getattr(action, "_get_subactions", list)()
+
+
+class Parser(argparse.ArgumentParser):
+    """argparse with sentence-case headings and ✕ errors."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("formatter_class", Help)
+        super().__init__(add_help=False, **kwargs)
+        self._positionals.title = "Arguments"
+        self._optionals.title = "Options"
+        self.add_argument("-h", "--help", action="help", help="Show this help and exit")
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        item("fail", message[:1].upper() + message[1:])
+        sys.exit(2)
+
+
+def parser():
+    root = Parser(prog="vault", description="Manage secrets in Infisical projects.",
+                  epilog=f"Use PROJECT/PATH or vault://PROJECT/PATH. With INFISICAL_PROJECT_ID, "
+                         f"bare paths are project-relative. Inside a project, PATH is {PATH_FORMS}; "
+                         "KEY alone means KEY/value.")
+    secret_help = "PROJECT/PATH, or PATH with INFISICAL_PROJECT_ID"
+    folder_help = "PROJECT[/FOLDER], or FOLDER with INFISICAL_PROJECT_ID"
+    commands = root.add_subparsers(dest="command", title="Commands", metavar="COMMAND")
+    setter = commands.add_parser("set", help="Store a value, asking before overwriting",
+                                 description="Store a value, asking before overwriting.")
+    modes = setter.add_mutually_exclusive_group()
+    modes.add_argument("-e", dest="mode", action="store_const", const="edit", help="Write the value in an editor")
+    modes.add_argument("-p", dest="mode", action="store_const", const="password",
+                       help="Hide the input and ask for it twice")
+    setter.add_argument("path", metavar="PATH", help=secret_help)
+    commands.add_parser("get", help="Show one value in a pager, or print it when piped",
+                        description="Show one value in a pager, or print it when piped.").add_argument(
+        "path", metavar="PATH", help=secret_help)
+    lister = commands.add_parser("list", help="List projects, folders, or keys",
+                                 description="List names only, starting at projects or the default project's root.")
+    lister.add_argument("path", nargs="?", default="", metavar="FOLDER", help=folder_help)
+    commands.add_parser("remove", help="Delete one value after confirming",
+                        description="Delete one value after confirming.").add_argument(
+        "path", metavar="PATH", help=secret_help)
+    commands.add_parser("show", help="Print one folder's values as JSON",
+                        description="Print one folder's values as JSON.").add_argument(
+        "path", metavar="FOLDER", help=folder_help)
+    commands.add_parser("inject", help="Resolve {{ vault://PROJECT/PATH }} references from stdin",
+                        description="Resolve {{ vault://PROJECT/PATH }} references from stdin to stdout.")
+    commands.add_parser("login", help="Log in to Infisical with the infisical CLI",
+                        description="Log in to Infisical with the infisical CLI.")
+    commands.add_parser("status", help="Check the login, project, and environment",
+                        description="Check the login, linked project, and environment.")
+    return root
+
+
+def main(argv):
+    if argv[:1] == ["__complete"]:
+        complete(argv[1] if len(argv) > 1 else "", argv[2] if len(argv) > 2 else "")
+        return 0
+    root = parser()
+    args = root.parse_args(argv)
+    if args.command == "set":
+        put(args.path, args.mode)
+    elif args.command == "get":
+        if sys.stdout.isatty():
+            page(args.path, get(args.path))
+        else:
+            sys.stdout.write(get(args.path))
+    elif args.command == "list":
+        if args.path or DEFAULT_PROJECT:
+            project, relative = project_path(args.path, folders=True)
+            names = listing(project, relative)
+        else:
+            names = project_names()
+        for name in names:
+            print(name)
+    elif args.command == "remove":
+        remove(args.path)
+    elif args.command == "login":
+        login()
+    elif args.command == "status":
+        return status()
+    elif args.command == "show":
+        json.dump(show(args.path), sys.stdout)
+    elif args.command == "inject":
+        sys.stdout.write(inject(sys.stdin.read()))
+    else:
+        root.print_help(sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Problem as error:
+        item("fail", str(error))
+        if error.hint:
+            item("notice", error.hint)
+        sys.exit(1)
+    except (EOFError, KeyboardInterrupt):
+        item("fail", "Cancelled")
+        sys.exit(130)
+    except OSError as error:
+        item("fail", f"{error.strerror}: {error.filename}" if error.filename else str(error))
+        sys.exit(1)
