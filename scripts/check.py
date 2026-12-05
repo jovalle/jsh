@@ -2468,6 +2468,31 @@ printf '\\nSTATUS:%s\\n' "$?"
                     for name in ("PATH_EXECUTED", "BRANCH_EXECUTED", "ENV_EXECUTED"):
                         self.assertFalse((directory / name).exists(), output)
 
+    def test_rendered_prompts_name_the_tag_at_a_detached_head(self):
+        repo = self.home / "tagged"
+        for args in (
+            ["init", "-q", "-b", "main", str(repo)],
+            ["-C", str(repo), "commit", "-q", "--allow-empty", "-m", "first"],
+            ["-C", str(repo), "tag", "v1.0"],
+            ["-C", str(repo), "checkout", "-q", "--detach"],
+        ):
+            subprocess.run(
+                ["/usr/bin/git", "-c", "user.name=Anon", "-c", "user.email=anon@example.org"]
+                + args,
+                env=self.env,
+                capture_output=True,
+                check=True,
+            )
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                output = self.run_terminal(
+                    shell,
+                    f"cd {shlex.quote(str(repo))}\nprintf '\\nDONE\\n'\n",
+                    NO_COLOR="",
+                    COLUMNS="160",
+                )
+                self.assertIn("v1.0", output)
+
     def test_bash_ps0_preexec_expansion_survives_prompt_safety(self):
         for shell in SHELLS:
             if "zsh" in Path(shell).name:
