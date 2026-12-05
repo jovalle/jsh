@@ -6948,8 +6948,8 @@ exec /usr/bin/stat "$@"
         tools = (
             "bash gum jq unzip zip zsh age ansible atuin bat btop bun coreutils curl "
             "diffutils direnv eza fd ffmpeg fnm fzf gawk gettext gh git git-lfs gnu-sed gnupg "
-            "go go-task grc grep hugo just kew lazygit leaf-markdown-viewer libtiff libxcrypt "
-            "make mpv ncdu neovim netcat nmap node parallel pnpm poetry readline ripgrep rsync "
+            "go go-task grc grep hugo infisical just kew lazygit leaf-markdown-viewer libtiff libxcrypt "
+            "make mpv ncdu neovim netcat nmap node opentofu parallel pnpm poetry readline ripgrep rsync "
             "rtk sops speedtest-go sshpass stow summarize syncthing tmux tree uv watch "
             "xguot/difi/difi xorriso xz zoxide"
         ).split()
