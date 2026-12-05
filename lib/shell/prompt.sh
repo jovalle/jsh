@@ -15,8 +15,8 @@ _jsh_bash_capture_status() {
 
 _jsh_bash_prompt() {
   local result=$? line branch='' oid='' xy ahead=0 behind=0 staged=0 modified=0 untracked=0 conflicts=0 stash=0
-  local reset='' dir_color='' git_color='' changed_color='' new_color='' error_color='' env_color='' time_color=''
-  local mode=${JSH_PROMPT_MODE:-nerdfont-v3} os=${JSH_OS} mark='>' branch_mark='git:' environment='' context='' jobs_count=0
+  local reset='' dir_color='' git_color='' changed_color='' new_color='' error_color='' env_color='' time_color='' tag_color='' head_color=''
+  local mode=${JSH_PROMPT_MODE:-nerdfont-v3} os=${JSH_OS} mark='>' branch_mark='git:' tag_mark='tag:' commit_mark='@' environment='' context='' jobs_count=0
   local directory=${PWD} right='' stamp='' REPLY='' room
   if [[ ${_JSH_BASH_STATUS_SET:-0} == 1 ]]; then
     result=${_JSH_BASH_STATUS}
@@ -35,6 +35,8 @@ _jsh_bash_prompt() {
     nerdfont-v3)
       if [[ ${JSH_OS} == macos ]]; then os=$'\xef\x85\xb9'; else os=$'\xef\x85\xbc'; fi
       branch_mark=$'\xef\x84\xa6 '
+      tag_mark=$'\xef\x80\xab '
+      commit_mark=$'\xef\x90\x97 '
       mark='❯'
       ;;
     unicode) mark='❯' ;;
@@ -50,7 +52,9 @@ _jsh_bash_prompt() {
     error_color=$'\001\e[38;2;255;59;48m\002'
     env_color=$'\001\e[38;2;41;184;219m\002'
     time_color=$'\001\e[38;2;128;128;128m\002'
+    tag_color=$'\001\e[38;2;215;135;255m\002'
   fi
+  head_color=${git_color}
   while IFS= read -r line; do
     case ${line} in
       '# branch.head '*) branch=${line#\# branch.head } ;;
@@ -73,7 +77,36 @@ _jsh_bash_prompt() {
     esac
   done < <(GIT_OPTIONAL_LOCKS=0 command git -c core.fsmonitor=false status --porcelain=v2 \
     --branch --show-stash --untracked-files=normal --ignore-submodules=dirty 2>/dev/null)
-  [[ ${branch} != '(detached)' ]] || branch=@${oid:0:7}
+  if [[ ${branch} == '(detached)' ]]; then
+    # Name a detached HEAD by a tag on it, else a branch on it (main or master first), else its
+    # commit, as `git branch` does outside a repository.
+    local nl=$'\n' tag='' names='' remotes=''
+    while IFS= read -r line; do
+      case ${line} in
+        refs/tags/*) [[ -n ${tag} ]] || tag=${line#refs/tags/} ;;
+        refs/heads/*) names+=${nl}${line#refs/heads/} ;;
+        refs/remotes/*/HEAD) ;;
+        refs/remotes/*) remotes+=${nl}${line#refs/remotes/} ;;
+      esac
+    done < <(GIT_OPTIONAL_LOCKS=0 command git for-each-ref --points-at=HEAD \
+      --sort=-version:refname --format='%(refname)' refs/tags refs/heads refs/remotes 2>/dev/null)
+    names+=${remotes}
+    if [[ -n ${tag} ]]; then
+      branch=${tag} branch_mark=${tag_mark} head_color=${tag_color}
+    elif [[ -n ${names} ]]; then
+      branch=${names#"${nl}"}
+      branch=${branch%%"${nl}"*}
+      for xy in main master origin/main origin/master; do
+        [[ ${names}${nl} != *"${nl}${xy}${nl}"* ]] || {
+          branch=${xy}
+          break
+        }
+      done
+      head_color=${new_color}
+    else
+      branch=${oid:0:7} branch_mark=${commit_mark} head_color=${changed_color}
+    fi
+  fi
   if [[ ${directory} == "${HOME}" ]]; then
     directory='~'
   elif [[ ${directory} == "${HOME}/"* ]]; then directory="~${directory#"${HOME}"}"; fi
@@ -90,7 +123,7 @@ _jsh_bash_prompt() {
   _jsh_bash_prompt_escape "${branch}"
   branch=${REPLY}
   PS1="${os} ${dir_color}${directory}${reset}"
-  [[ -z ${branch} ]] || PS1+=" ${git_color}${branch_mark}${branch}${reset}"
+  [[ -z ${branch} ]] || PS1+=" ${head_color}${branch_mark}${branch}${reset}"
   ((behind == 0)) || PS1+=" ${git_color}v${behind}${reset}"
   ((ahead == 0)) || PS1+=" ${git_color}^${ahead}${reset}"
   ((stash == 0)) || PS1+=" ${changed_color}*${stash}${reset}"

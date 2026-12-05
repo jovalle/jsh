@@ -702,7 +702,7 @@ typeset -gA _JSH_PROMPT_ICON
 case ${_JSH_PROMPT_MODE} in
 	nerdfont-v3)
 		_JSH_PROMPT_ICON=(
-			apple $'\uf179' linux $'\uf17c' branch $'\uf126 '
+			apple $'\uf179' linux $'\uf17c' branch $'\uf126 ' tag $'\uf02b ' commit $'\uf417 '
 			prompt '❯' command '❮' visual 'V' overwrite '▶'
 			fail '✘' ahead '⇡' behind '⇣' stash '*'
 			conflict '~' staged '+' unstaged '!' untracked '?'
@@ -711,7 +711,7 @@ case ${_JSH_PROMPT_MODE} in
 		;;
 	unicode)
 		_JSH_PROMPT_ICON=(
-			apple 'mac' linux 'linux' branch 'git:'
+			apple 'mac' linux 'linux' branch 'git:' tag 'tag:' commit '@'
 			prompt '❯' command '❮' visual 'V' overwrite '▶'
 			fail '✘' ahead '⇡' behind '⇣' stash '*'
 			conflict '~' staged '+' unstaged '!' untracked '?'
@@ -720,7 +720,7 @@ case ${_JSH_PROMPT_MODE} in
 		;;
 	ascii)
 		_JSH_PROMPT_ICON=(
-			apple 'mac' linux 'linux' branch 'git:'
+			apple 'mac' linux 'linux' branch 'git:' tag 'tag:' commit '@'
 			prompt '>' command '<' visual 'V' overwrite '>>'
 			fail 'x' ahead '^' behind 'v' stash '*'
 			conflict '~' staged '+' unstaged '!' untracked '?'
@@ -771,6 +771,7 @@ if [[ ${JSH_PLAIN_OUTPUT:-0} != 1 && ${JSH_COLOR:-auto} != never && \
 	typeset -g _JSH_C_CLEAN=$'%{\e[38;2;95;255;0m%}'
 	typeset -g _JSH_C_MODIFIED=$'%{\e[38;2;255;215;0m%}'
 	typeset -g _JSH_C_UNTRACKED=$'%{\e[38;2;0;215;255m%}'
+	typeset -g _JSH_C_TAG=$'%{\e[38;2;215;135;255m%}'
 	typeset -g _JSH_C_ERROR=$'%{\e[38;2;255;59;48m%}'
 	typeset -g _JSH_C_STATUS_ERROR=$'%{\e[38;2;255;69;58m%}'
 	typeset -g _JSH_C_DURATION=$'%{\e[38;2;245;245;67m%}'
@@ -783,7 +784,7 @@ if [[ ${JSH_PLAIN_OUTPUT:-0} != 1 && ${JSH_COLOR:-auto} != never && \
 	typeset -g _JSH_C_TIME=$'%{\e[38;2;128;128;128m%}'
 else
 	typeset -g _JSH_C_RESET='' _JSH_C_OS='' _JSH_C_DIR='' _JSH_C_CLEAN=''
-	typeset -g _JSH_C_MODIFIED='' _JSH_C_UNTRACKED='' _JSH_C_ERROR=''
+	typeset -g _JSH_C_MODIFIED='' _JSH_C_UNTRACKED='' _JSH_C_ERROR='' _JSH_C_TAG=''
 	typeset -g _JSH_C_STATUS_ERROR='' _JSH_C_DURATION='' _JSH_C_JOBS=''
 	typeset -g _JSH_C_ENV='' _JSH_C_KUBE='' _JSH_C_AWS=''
 	typeset -g _JSH_C_CONTEXT='' _JSH_C_CONTEXT_ROOT='' _JSH_C_TIME=''
@@ -791,6 +792,8 @@ fi
 
 typeset -g _JSH_PROMPT_EXIT='' _JSH_PROMPT_STARTED='' _JSH_PROMPT_DURATION=0
 typeset -g _JSH_PROMPT_GIT_PWD='' _JSH_PROMPT_GIT_BRANCH='' _JSH_PROMPT_GIT_STATE=''
+# What _JSH_PROMPT_GIT_BRANCH names: branch, or at a detached HEAD a tag, ref, or commit.
+typeset -g _JSH_PROMPT_GIT_KIND=branch
 typeset -g _JSH_PROMPT_GIT_DATA=''
 typeset -gi _JSH_PROMPT_GIT_VALID=0 _JSH_PROMPT_GIT_DIRTY=1 _JSH_PROMPT_GIT_FD=-1
 typeset -gi _JSH_PROMPT_GIT_QUEUED=0
@@ -916,15 +919,20 @@ _jsh_prompt_segment_directory() {
 }
 
 _jsh_prompt_segment_git() {
-	local branch=${_JSH_PROMPT_GIT_BRANCH} result
+	local branch=${_JSH_PROMPT_GIT_BRANCH} result color=${_JSH_C_CLEAN} icon=${_JSH_PROMPT_ICON[branch]}
 	REPLY=''
+	case ${_JSH_PROMPT_GIT_KIND} in
+		tag) color=${_JSH_C_TAG} icon=${_JSH_PROMPT_ICON[tag]} ;;
+		ref) color=${_JSH_C_UNTRACKED} ;;
+		commit) color=${_JSH_C_MODIFIED} icon=${_JSH_PROMPT_ICON[commit]} ;;
+	esac
 	(( !_JSH_PROMPT_HIDE_GIT )) && [[ -n ${branch} ]] || return
 	(( _JSH_PROMPT_BRANCH_MAX == 0 )) || {
 		_jsh_prompt_abbreviate "${branch}" ${_JSH_PROMPT_BRANCH_MAX}
 		branch=${REPLY}
 	}
 	_jsh_prompt_escape "${branch}"
-	result="${_JSH_C_CLEAN}${_JSH_PROMPT_ICON[branch]}${REPLY}${_JSH_C_RESET}"
+	result="${color}${icon}${REPLY}${_JSH_C_RESET}"
 	(( _JSH_PROMPT_GIT_BEHIND )) && \
 		result+=" ${_JSH_C_CLEAN}${_JSH_PROMPT_ICON[behind]}${_JSH_PROMPT_GIT_BEHIND}${_JSH_C_RESET}"
 	(( _JSH_PROMPT_GIT_AHEAD && !_JSH_PROMPT_GIT_BEHIND )) && result+=' '
@@ -1088,7 +1096,7 @@ _jsh_prompt_build_left() {
 }
 
 _jsh_prompt_git_clear() {
-	_JSH_PROMPT_GIT_BRANCH='' _JSH_PROMPT_GIT_STATE=''
+	_JSH_PROMPT_GIT_BRANCH='' _JSH_PROMPT_GIT_STATE='' _JSH_PROMPT_GIT_KIND=branch
 	_JSH_PROMPT_GIT_STAGED=0 _JSH_PROMPT_GIT_UNSTAGED=0 _JSH_PROMPT_GIT_UNTRACKED=0
 	_JSH_PROMPT_GIT_CONFLICTED=0 _JSH_PROMPT_GIT_AHEAD=0 _JSH_PROMPT_GIT_BEHIND=0
 	_JSH_PROMPT_GIT_STASH=0
@@ -1101,7 +1109,8 @@ _jsh_prompt_git_parse() {
 	IFS='|' read -r _JSH_PROMPT_GIT_BRANCH _JSH_PROMPT_GIT_STAGED \
 		_JSH_PROMPT_GIT_UNSTAGED _JSH_PROMPT_GIT_UNTRACKED _JSH_PROMPT_GIT_AHEAD \
 		_JSH_PROMPT_GIT_BEHIND _JSH_PROMPT_GIT_STASH _JSH_PROMPT_GIT_CONFLICTED \
-		_JSH_PROMPT_GIT_STATE <<< "${data}"
+		_JSH_PROMPT_GIT_STATE _JSH_PROMPT_GIT_KIND <<< "${data}"
+	[[ -n ${_JSH_PROMPT_GIT_KIND} ]] || _JSH_PROMPT_GIT_KIND=branch
 	_JSH_PROMPT_GIT_BRANCH=${_JSH_PROMPT_GIT_BRANCH//\%7C/|}
 	_JSH_PROMPT_GIT_BRANCH=${_JSH_PROMPT_GIT_BRANCH//\%25/\%}
 }
@@ -1130,7 +1139,8 @@ _jsh_prompt_git_operation() {
 
 _jsh_prompt_git_worker() {
 	emulate -L zsh
-	local directory=$1 output line head='' oid='' xy state=''
+	local directory=$1 output line head='' oid='' xy state='' kind=branch tag='' name
+	local -a names remotes
 	local -i staged=0 unstaged=0 untracked=0 conflicted=0 ahead=0 behind=0 stash=0
 	output=$(GIT_OPTIONAL_LOCKS=0 command git -c core.fsmonitor=false -C "${directory}" status \
 		--porcelain=v2 --branch --show-stash --untracked-files=normal \
@@ -1154,11 +1164,35 @@ _jsh_prompt_git_worker() {
 			'? '*) (( untracked++ )) ;;
 		esac
 	done
-	[[ -n ${head} && ${head} != '(detached)' ]] || head="@${oid[1,7]}"
+	if [[ -z ${head} || ${head} == '(detached)' ]]; then
+		# Name a detached HEAD by a tag on it, else a branch on it (main or master first), else
+		# its commit, as the Bash prompt does.
+		for line in ${(f)"$(GIT_OPTIONAL_LOCKS=0 command git -C "${directory}" for-each-ref \
+			--points-at=HEAD --sort=-version:refname --format='%(refname)' \
+			refs/tags refs/heads refs/remotes 2>/dev/null)"}; do
+			case ${line} in
+				refs/tags/*) [[ -n ${tag} ]] || tag=${line#refs/tags/} ;;
+				refs/heads/*) names+=(${line#refs/heads/}) ;;
+				refs/remotes/*/HEAD) ;;
+				refs/remotes/*) remotes+=(${line#refs/remotes/}) ;;
+			esac
+		done
+		names+=(${remotes})
+		if [[ -n ${tag} ]]; then
+			head=${tag} kind=tag
+		elif (( ${#names} )); then
+			head=${names[1]} kind=ref
+			for name in main master origin/main origin/master; do
+				(( ${names[(Ie)${name}]} )) && { head=${name}; break; }
+			done
+		else
+			head=${oid[1,7]} kind=commit
+		fi
+	fi
 	_jsh_prompt_git_operation "${directory}"; state=${REPLY}
 	head=${head//\%/%25}
 	head=${head//|/%7C}
-	print -r -- "${head}|${staged}|${unstaged}|${untracked}|${ahead}|${behind}|${stash}|${conflicted}|${state}"
+	print -r -- "${head}|${staged}|${unstaged}|${untracked}|${ahead}|${behind}|${stash}|${conflicted}|${state}|${kind}"
 }
 
 _jsh_prompt_git_async_stop() {
