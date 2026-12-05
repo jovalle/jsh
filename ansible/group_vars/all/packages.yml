@@ -54,6 +54,7 @@ packages_common:
       - helm
       - helmfile
       - hugo
+      - infisical
       - jq
       - just
       - k9s
@@ -72,6 +73,7 @@ packages_common:
       - netcat
       - nmap
       - node
+      - opentofu
       - parallel
       - pnpm
       - poetry
