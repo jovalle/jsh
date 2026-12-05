@@ -301,16 +301,6 @@ jsh::skipped() { jsh::event item skip "Skipping $*"; }
 jsh::notice() { jsh::event item notice "$*"; }
 jsh::output() { jsh::event item output "$*"; }
 
-jsh::reload_pending() {
-  local request
-  [[ -n ${JSH_RUNTIME_DIR:-} && ${JSH_RELOAD_PID:-} == "$$" ]] || return 0
-  request=${JSH_RUNTIME_DIR}/reload-${JSH_RELOAD_PID}
-  [[ -d ${request} ]] || return 0
-  rmdir -- "${request}" || return
-  printf 'Reloading the jsh runtime...\n'
-  jsh reload
-}
-
 # Milliseconds since an arbitrary point; whole seconds where EPOCHREALTIME is missing (Bash 3.2).
 jsh::clock() {
   if [[ -n ${EPOCHREALTIME:-} ]]; then

@@ -11,14 +11,19 @@ curl -fsSL https://raw.githubusercontent.com/jovalle/jsh/main/install.sh | bash
 ```
 
 This clones into `~/.jsh` (or `JSH_HOME`), installs Git, Zsh, and the shell plugins, links
-`dotfiles/` into your home, and opens the `jsh` shell. From a checkout:
+`dotfiles/` into your home, and links the `jsh` launcher into `~/.local/bin`. Open a new terminal
+to load the installed shell configuration, or run `jsh reload` in a shell already using jsh.
+Installed Bash and Zsh put the checkout's `bin/` on `PATH` after `~/.local/bin` and
+`local/bin` in the checkout, ahead of Homebrew and system tools.
+
+From a checkout:
 
 ```sh
 ./install.sh --dry-run  # preview
 ./install.sh --update   # update core packages and shell plugins
 ```
 
-Apps, agents, and system settings are configured separately, through the Ansible setup roles:
+Complete the install with the Ansible setup roles for apps, app patches, agents, and system settings:
 
 ```sh
 make configure                   # every setup role (needs admin rights; otherwise only agentics)

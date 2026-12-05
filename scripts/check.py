@@ -215,16 +215,33 @@ exit "__DOLLAR__status"
             with self.subTest(shell=shell):
                 self.run_shell(shell, code, **env)
 
-    def test_commands_are_on_path_only_in_runtime(self):
+    def test_commands_are_on_path_in_installed_shell_and_runtime(self):
+        inherited_path = f"{self.env['PATH']}:{ROOT}/bin:{ROOT}/local/bin:{self.home}/.local/bin"
         for shell in SHELLS:
-            with self.subTest(shell=shell):
-                for runtime, expected in (("", "absent"), (str(self.home / "runtime"), "present")):
-                    output = self.run_shell(
+            for runtime in ("", str(self.home / "runtime")):
+                with self.subTest(shell=shell, runtime=bool(runtime)):
+                    self.run_shell(
                         shell,
-                        'case ":$PATH:" in *:"$JSH/bin":*) echo present;; *) echo absent;; esac',
+                        """
+                        [[ $PATH == "$HOME/.local/bin:$JSH/local/bin:$JSH/bin:"* ]] || exit 1
+                        /bin/sh -c 'test "$(command -v git)" = "$JSH/bin/git"' || exit 2
+                        """,
                         JSH_RUNTIME_DIR=runtime,
+                        PATH=inherited_path,
                     )
-                    self.assertIn(expected, output.splitlines())
+
+    def test_git_load_works_without_the_runtime(self):
+        self.tool("git", 'printf "native git <%s>\\n" "$@"; exit 17')
+        self.each_shell(
+            """
+            output=$(command git load --help) || exit 1
+            [[ $output == 'usage: git load [--force]'* ]] || exit 2
+            [[ $(git help load) == "$output" ]] || exit 3
+            output=$(git status --porcelain)
+            [[ $? == 17 && $output == $'native git <status>\\nnative git <--porcelain>' ]]
+            """,
+            JSH_RUNTIME_DIR="",
+        )
 
     def run_terminal(self, shell, code, login=False, **env):
         environment = self.env | env
@@ -1192,73 +1209,41 @@ exit "__DOLLAR__status"
         self.assertIn("configured separately with make configure", helped.stdout)
         self.assertFalse((self.home / ".jsh").exists())
 
-    def test_installer_reloads_the_existing_runtime_without_nesting(self):
+    def test_installer_leaves_the_existing_runtime_running(self):
         checkout = self.installer_scope_fixture()
         launcher = checkout / "bin/jsh"
         launcher.write_text('#!/bin/sh\ntouch "$HOME/nested-runtime"\n')
         launcher.chmod(0o755)
-        python = shlex.quote(shutil.which("python3"))
-        self.tool(
-            "python3",
-            f"""case "$1" in
-  */lib/output.py) touch "$HOME/renderer-started" ;;
-esac
-exec {python} "$@"
-""",
-        )
-        self.tool(
-            "mkdir",
-            """target=
-for argument in "$@"; do target=$argument; done
-/bin/mkdir "$@" || exit
-case $target in
-  */reload-*)
-    if /bin/ps -axo command= | /usr/bin/grep -F "$HOME/checkout/lib/output.py" |
-      /usr/bin/grep -qv "[g]rep"; then
-      touch "$HOME/renderer-alive-at-handoff"
-    fi
-    ;;
-esac
-""",
-        )
         for rc in (".bashrc.local", ".jshrc"):
             (self.home / rc).write_text("JSH_TEST_LOADS=$((${JSH_TEST_LOADS:-0} + 1))\n")
         for shell in SHELLS:
             with self.subTest(shell=shell):
-                for marker in ("renderer-started", "renderer-alive-at-handoff"):
-                    (self.home / marker).unlink(missing_ok=True)
                 output = self.run_terminal(
                     shell,
                     f"""before=$$
-bash {shlex.quote(str(checkout / "install.sh"))}
+bash {shlex.quote(str(checkout / "install.sh"))} || exit
 printf '\\nRELOAD_RESULT:%s:%s\\n' "$([[ $$ == "$before" ]] && printf same)" "$JSH_TEST_LOADS"
 """,
                     JSH_LOAD_CONFIG="1",
                 )
-                self.assertIn("RELOAD_RESULT:same:2", output)
-                self.assertIn("Reloading the jsh runtime...", output)
-                self.assertTrue((self.home / "renderer-started").exists(), output)
-                self.assertFalse((self.home / "renderer-alive-at-handoff").exists(), output)
+                self.assertIn("RELOAD_RESULT:same:1", output)
+                self.assertIn('Run "jsh reload" to refresh the current runtime', output)
                 self.assertFalse((self.home / "nested-runtime").exists(), output)
 
-    def test_installer_opens_runtime_when_no_runtime_is_active(self):
+    def test_installer_leaves_the_installed_shell_running(self):
         checkout = self.installer_scope_fixture()
         launcher = checkout / "bin/jsh"
-        launcher.write_text(
-            '#!/bin/sh\nprintf "%s:%s\\n" "${JSH_OUTPUT+x}" '
-            '"${JSH_SESSION_START+x}" > "$HOME/runtime-session-env"\n'
-            'touch "$HOME/opened-runtime"\n'
-        )
+        launcher.write_text('#!/bin/sh\ntouch "$HOME/opened-runtime"\n')
         launcher.chmod(0o755)
         output = self.run_terminal(
             "/bin/bash",
-            f'bash {shlex.quote(str(checkout / "install.sh"))}',
+            f'bash {shlex.quote(str(checkout / "install.sh"))} && printf "\\nINSTALLER_RETURNED\\n"',
             JSH_RUNTIME_DIR="",
             JSH_LOAD_CONFIG="0",
         )
-        self.assertIn("Opening the jsh runtime...", output)
-        self.assertTrue((self.home / "opened-runtime").exists())
-        self.assertEqual((self.home / "runtime-session-env").read_text(), ":\n")
+        self.assertIn("\r\nINSTALLER_RETURNED\r\n", output)
+        self.assertIn("Open a new terminal", output)
+        self.assertFalse((self.home / "opened-runtime").exists(), output)
 
     def test_installer_preview_and_failure_do_not_request_reload(self):
         checkout = self.installer_scope_fixture()
@@ -1268,7 +1253,7 @@ printf '\\nRELOAD_RESULT:%s:%s\\n' "$([[ $$ == "$before" ]] && printf same)" "$J
                 (checkout / "scripts/apps.sh").write_text("exit 7\n")
                 result = subprocess.run(
                     ["bash", str(checkout / args[0]), *args[1:]],
-                    env=self.env | {"JSH_RELOAD_PID": "12345"},
+                    env=self.env,
                     cwd=self.home,
                     capture_output=True,
                     text=True,
@@ -1279,20 +1264,7 @@ printf '\\nRELOAD_RESULT:%s:%s\\n' "$([[ $$ == "$before" ]] && printf same)" "$J
                     0 if args[1] == "--dry-run" else 1,
                     result.stdout + result.stderr,
                 )
-                self.assertFalse((self.home / "runtime/reload-12345").exists())
-
-    def test_installer_offers_reload_for_runtime_without_reload_hook(self):
-        checkout = self.installer_scope_fixture()
-        result = subprocess.run(
-            ["bash", str(checkout / "install.sh")],
-            env=self.env,
-            cwd=self.home,
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Run "jsh reload" to refresh the current runtime', result.stdout)
+                self.assertNotIn('Run "jsh reload"', result.stdout)
 
     def test_configure_summarizes_changes_and_failed_roles(self):
         checkout = self.configure_fixture()
@@ -2489,6 +2461,7 @@ printf '\\nSTATUS:%s\\n' "$?"
                     NO_COLOR="",
                     COLUMNS="160",
                 )
+                self.assertNotIn("command not found:", output)
                 self.assertIn("\r\nSTATUS:1\r\n", output)
                 self.assertIn(branch, output)
                 for directory in (self.home, repo):

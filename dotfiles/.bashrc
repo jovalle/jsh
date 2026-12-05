@@ -18,19 +18,20 @@ export GIT_BASE=${GIT_BASE:-${HOME}/Projects} WORK_DIR=${WORK_DIR:-${HOME}/Proje
 export JSH_VENDOR=${JSH_VENDOR:-${XDG_DATA_HOME:-${HOME}/.local/share}/jsh/vendor}
 [[ -d ${JSH_VENDOR} || ! -d ${JSH}/local/vendor ]] || JSH_VENDOR=${JSH}/local/vendor
 export FZF_BASE=${JSH_VENDOR}/fzf
-_jsh_bin=
-[[ -z ${JSH_RUNTIME_DIR:-} ]] || _jsh_bin=${JSH}/bin:
-for _jsh_path in "${HOME}/.cargo/bin" "${HOME}/go/bin" "${FZF_BASE}/bin" \
-	"${_jsh_bin%:}" "${JSH}/local/bin" "${HOME}/.local/bin"; do
-	[[ -n ${_jsh_path} ]] || continue
-	case :${PATH}: in *:"${_jsh_path}":*) ;; *) PATH=${_jsh_path}:${PATH} ;; esac
-done
-export PATH
-unset _jsh_path
+_jsh_prepend_path() {
+	local -a dirs
+	local dir new_path=
+	IFS=: read -ra dirs <<<"${HOME}/.local/bin:${JSH}/local/bin:${JSH}/bin:${FZF_BASE}/bin:${HOME}/go/bin:${HOME}/.cargo/bin:$1"
+	for dir in "${dirs[@]}"; do
+		[[ -n ${dir} ]] || continue
+		case :${new_path}: in *:"${dir}":*) ;; *) new_path=${new_path:+${new_path}:}${dir} ;; esac
+	done
+	export PATH=${new_path}
+}
+_jsh_prepend_path "${PATH}"
 
 export HISTFILE=${JSH_RUNTIME_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/jsh/runtime}/bash_history
 mkdir -p -- "${HISTFILE%/*}"
-[[ -z ${JSH_RUNTIME_DIR:-} ]] || export JSH_RELOAD_PID=$$
 HISTSIZE=50000
 HISTFILESIZE=50000
 HISTCONTROL=ignoreboth:erasedups
@@ -89,14 +90,8 @@ if [[ ${_JSH_BASH_TOOLS_LOADED:-0} != 1 ]]; then
 			_jsh_path=${PATH}
 			eval "$(command brew shellenv)"
 			# Keep jsh wrappers such as bin/git ahead of Homebrew, and Homebrew ahead of system tools.
-			_jsh_path=${HOME}/.local/bin:${JSH}/local/bin:${_jsh_bin}${FZF_BASE}/bin:${HOME}/go/bin:${HOME}/.cargo/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/sbin:${_jsh_path}
-			IFS=: read -ra _jsh_dirs <<<"${_jsh_path}"
-			_jsh_path=
-			for _jsh_dir in "${_jsh_dirs[@]}"; do
-				case :${_jsh_path}: in *:"${_jsh_dir}":*) ;; *) _jsh_path=${_jsh_path:+${_jsh_path}:}${_jsh_dir} ;; esac
-			done
-			export PATH=${_jsh_path}
-			unset _jsh_path _jsh_dirs _jsh_dir
+			_jsh_prepend_path "${HOMEBREW_PREFIX:-/opt/homebrew}/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/sbin:${_jsh_path}"
+			unset _jsh_path
 		fi
 		# Version 1 completion supports Bash 3.2; version 2 requires a newer shell.
 		if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2))); then
@@ -133,7 +128,7 @@ if [[ ${_JSH_BASH_TOOLS_LOADED:-0} != 1 ]]; then
 		unset _JSH_BASH_COMPLETION_SHIM
 	fi
 fi
-unset _jsh_bin
+unset -f _jsh_prepend_path
 # shellcheck source=lib/shell/completion.sh
 . "${JSH}/lib/shell/completion.sh"
 
