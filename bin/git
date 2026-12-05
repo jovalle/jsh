@@ -14,7 +14,8 @@
 #   git status            On a terminal, adds identity and branch notes and condenses file lists
 #   git status --raw      Plain git status, untouched
 #   git status [-R] [-l] [DIR] Outside a repository, show DIR's repository or summarize those below
-#   git branch [OPTIONS]  Outside a repository, list the branches of each repository below
+#   git branch            On a terminal, names the tag or branch at a detached HEAD
+#   git branch [OPTIONS]  Outside a repository, show each repository's branch, tag, or commit
 #   git checkout [-b] BRANCH  In a jkp stack outside its repositories, move them all (jkp checkout)
 #   git handoff           Carry unpushed commits to another workstation through a Syncthing folder
 
@@ -63,7 +64,9 @@ status)
 	esac
 	;;
 branch)
-	! "${git_bin}" rev-parse --git-dir >/dev/null 2>&1 || exec "${git_bin}" "$@"
+	if "${git_bin}" rev-parse --git-dir >/dev/null 2>&1; then
+		[[ $# -eq 1 && -t 1 ]] || exec "${git_bin}" "$@"
+	fi
 	;;
 checkout | switch)
 	if "${git_bin}" rev-parse --git-dir >/dev/null 2>&1 || ! command -v jkp >/dev/null; then

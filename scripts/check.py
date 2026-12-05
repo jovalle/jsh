@@ -1703,6 +1703,58 @@ esac""",
         )
         self.assertNotIn("*", listing().stdout)
 
+    def test_git_branch_at_a_stack_root_names_each_head_on_one_line(self):
+        stack = self.home / "stack"
+        stack.mkdir()
+        (stack / "stack.yaml").write_text("base: 2.0 # base\nrepos:\n  - lib\n  - app@1.0\n")
+
+        def git(*args):
+            subprocess.run(
+                ["git", "-c", "user.name=Anon", "-c", "user.email=anon@example.org", *args],
+                env=self.env,
+                cwd=stack,
+                capture_output=True,
+                check=True,
+            )
+
+        for name in ("app", "lib", "work"):
+            git("init", "-q", "-b", "main", name)
+            git("-C", name, "commit", "-q", "--allow-empty", "-m", "first")
+            git("-C", name, "tag", "1.0")
+            git("-C", name, "tag", "2.0")
+            git("-C", name, "tag", "3.0")
+        git("-C", "app", "checkout", "-q", "--detach")
+        git("-C", "lib", "checkout", "-q", "--detach")
+        git("-C", "work", "commit", "-q", "--allow-empty", "-m", "second")
+        result = subprocess.run(
+            [str(ROOT / "bin/git"), "branch"],
+            env=self.env | {"COLUMNS": "80", "JSH_PROMPT_MODE": "ascii"},
+            cwd=stack,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("(3 repos, base 2.0)", lines[0])
+        self.assertRegex(lines[1], r"^\s+app\s+tag 1\.0\s+\+2 more$")
+        self.assertRegex(lines[2], r"^\s+lib\s+tag 2\.0\s+\+2 more$")
+        self.assertRegex(lines[3], r"^\s+work\s+main$")
+        self.assertEqual(len(lines), 4)
+        listing = self.run_on_terminal(
+            f"cd {shlex.quote(str(stack / 'app'))} && {shlex.quote(str(ROOT / 'bin/git'))} branch",
+            self.env | {"NO_COLOR": "1", "JSH_PROMPT_MODE": "ascii"},
+        )
+        self.assertEqual(listing.splitlines(), ["* tag 1.0  +2 more", "  main"])
+        (stack / "lib/new").touch()
+        status = self.run_on_terminal(
+            f"cd {shlex.quote(str(stack))} && {shlex.quote(str(ROOT / 'bin/git'))} status",
+            self.env | {"NO_COLOR": "1", "COLUMNS": "80", "JSH_PROMPT_MODE": "ascii"},
+        )
+        self.assertIn("(3 repos, base 2.0)", status)
+        self.assertRegex(status, r"(?m)^\s+lib\s+tag 2\.0\s+\?1\r?$")
+        self.assertRegex(status, r"(?m)^\s+app\s+tag 1\.0\r?$")
+        self.assertRegex(status, r"(?m)^\s+work\s+main\r?$")
+
     def test_gh_status_uses_selected_profile(self):
         zsh, jq = shutil.which("zsh"), shutil.which("jq")
         if not zsh or not jq:
