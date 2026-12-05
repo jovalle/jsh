@@ -36,7 +36,10 @@ agentics_skills_mirrors:
   - {agent: "{{ agentics_skills_home }}/.claude", dest: "{{ agentics_skills_home }}/.claude/skills"}
 # The instructions area installs graphify and reverse-engineer-anything as real directories.
 agentics_skills_bundled:
+  - dragoon
   - github-actions-hardening
+  - project-verification
+  - quality-gates
   - show-me-your-work
 agentics_skills_repos:
   - {name: anthropics-skills, url: "https://github.com/anthropics/skills.git"}

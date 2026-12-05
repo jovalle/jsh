@@ -1,0 +1,3 @@
+interface:
+  display_name: "Dragoon"
+  short_description: "Control your Android phone over USB"
