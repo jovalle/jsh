@@ -10,10 +10,12 @@ import select
 import shlex
 import shutil
 import signal
+import socketserver
 import sqlite3
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 
@@ -2414,6 +2416,179 @@ esac""")
                 (( ${#COMPREPLY[@]} == 0 )) || exit 4
             fi
         """, **self.env)
+
+    def xtream_fixture(self, channels, picks):
+        catalog = self.home / "cache/xtream/channels"
+        catalog.parent.mkdir(parents=True)
+        catalog.write_text("\n".join(channels) + "\n")
+        config = self.home / "xtream.conf"
+        config.write_text(f"[xtream]\nvault = {self.tools / 'xtream-vault'}\n"
+                          "account = vault://technis/fixture/account\n")
+        self.env.update(XDG_CACHE_HOME=str(self.home / "cache"),
+                        XDG_RUNTIME_DIR=str(self.home), XTREAM_CONFIG=str(config))
+        self.tool("xtream-vault", """test "$1" = get && test "$2" = fixture/account || exit 2
+printf 'get\\n' >> "$HOME/xtream-vault-calls"
+printf '%s\\n' '{"url":"http://provider.invalid","username":"fixture","password":"demo"}'""")
+        (self.home / "xtream-picks").write_text(json.dumps(picks))
+        (self.tools / "fzf").write_text("""#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+home = Path.home()
+log = home / "xtream-picker-calls"
+index = len(log.read_text().splitlines()) if log.exists() else 0
+with log.open("a") as calls:
+    calls.write(json.dumps({"args": sys.argv[1:], "rows": sys.stdin.read().splitlines()}) + "\\n")
+if "--print-query" in sys.argv and ("FZF_DEFAULT_OPTS" in os.environ or "FZF_DEFAULT_OPTS_FILE" in os.environ):
+    raise SystemExit(2)
+query, row, status = json.loads((home / "xtream-picks").read_text())[index]
+if "--print-query" in sys.argv:
+    print(query)
+if row:
+    print(row)
+raise SystemExit(status)
+""")
+        self.tool("mpv", "exit 1")
+
+    def xtream_player(self, *errors):
+        requests = []
+
+        class Player(socketserver.StreamRequestHandler):
+            def handle(self):
+                self.request.settimeout(2)
+                request = json.loads(self.rfile.readline())
+                index = len(requests)
+                requests.append(request["command"])
+                error = errors[index] if index < len(errors) else "success"
+                reply = {"request_id": request["request_id"], "error": error}
+                self.wfile.write(json.dumps(reply).encode() + b"\n")
+
+        runtime = self.home / f"xtream-{os.getuid()}"
+        runtime.mkdir(mode=0o700)
+        server = socketserver.UnixStreamServer(str(runtime / "mpv"), Player)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        return requests
+
+    def run_xtream(self, *args):
+        return subprocess.run([str(ROOT / "bin/xtream"), *args], cwd=self.home, env=self.env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+
+    def xtream_picker_calls(self):
+        return [json.loads(line) for line in (self.home / "xtream-picker-calls").read_text().splitlines()]
+
+    def test_xtream_show_connections_reads_provider_usage(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from urllib.parse import parse_qs, urlsplit
+
+        self.xtream_fixture([], [])
+        requests = []
+        replies = iter([
+            {"user_info": {"active_cons": "0", "max_connections": "1"}},
+            {"user_info": {"active_cons": 2, "max_connections": 3}},
+            {"user_info": {"max_connections": "1"}},
+        ])
+
+        class Provider(BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urlsplit(self.path)
+                requests.append((url.path, parse_qs(url.query), self.headers.get("User-Agent")))
+                body = json.dumps(next(replies)).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Provider)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        self.env.update(XTREAM_URL=f"http://127.0.0.1:{server.server_port}", XTREAM_USER_AGENT="fixture-player")
+
+        for usage in ("0 of 1", "2 of 3"):
+            result = self.run_xtream("show", "connections")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"Active connections: {usage}\n")
+
+        result = self.run_xtream("show", "connections")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "Could not get the connection count from the Xtream provider.\n")
+        self.assertEqual(requests, [
+            ("/player_api.php", {"username": ["fixture"], "password": ["demo"]}, "fixture-player"),
+        ] * 3)
+
+    def test_xtream_picker_switches_channels_in_one_session(self):
+        channels = ["71\tNews One", "72\tNews Two"]
+        self.xtream_fixture(channels, [("News", channels[0], 0), ("News", channels[1], 0), ("", "", 130)])
+        requests = self.xtream_player()
+
+        result = self.run_xtream()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([command[:3] for command in requests], [
+            ["loadfile", "http://provider.invalid/live/fixture/demo/71.ts", "replace"],
+            ["loadfile", "http://provider.invalid/live/fixture/demo/72.ts", "replace"],
+        ])
+        first, second, third = self.xtream_picker_calls()
+        self.assertEqual(first["rows"], channels)
+        self.assertEqual(second["rows"], channels)
+        self.assertEqual(second["args"][second["args"].index("--query") + 1], "News")
+        self.assertTrue(any("News Two" in arg for arg in third["args"]))
+        self.assertEqual((self.home / "xtream-vault-calls").read_text().splitlines(), ["get"])
+        self.assertTrue((self.home / f"xtream-{os.getuid()}/mpv").is_socket())
+
+    def test_xtream_picker_can_cancel_a_single_channel_without_loading_account(self):
+        channels = ["71\tNews One"]
+        self.xtream_fixture(channels, [("", "", 130)])
+        defaults = self.home / "fzf.conf"
+        defaults.write_text("--print0\n")
+        self.env.update(FZF_DEFAULT_OPTS="--filter=News", FZF_DEFAULT_OPTS_FILE=str(defaults))
+
+        result = self.run_xtream()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [first] = self.xtream_picker_calls()
+        self.assertEqual(first["rows"], channels)
+        self.assertIn("--no-select-1", first["args"])
+        self.assertIn("--no-exit-0", first["args"])
+        self.assertIn("enter:accept-non-empty", " ".join(first["args"]))
+        self.assertFalse((self.home / "xtream-vault-calls").exists())
+
+    def test_xtream_picker_accepts_another_selection_after_mpv_rejects_one(self):
+        channels = ["71\tNews One", "72\tNews Two"]
+        self.xtream_fixture(channels, [("", channels[0], 0), ("", channels[1], 0), ("", "", 130)])
+        requests = self.xtream_player("invalid parameter", "success")
+
+        result = self.run_xtream()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([command[1].rsplit("/", 1)[1] for command in requests], ["71.ts", "72.ts"])
+        _, second, third = self.xtream_picker_calls()
+        self.assertTrue(any("mpv could not switch" in arg for arg in second["args"]))
+        self.assertTrue(any("News Two" in arg for arg in third["args"]))
+
+    def test_xtream_play_and_cached_search_remain_one_shot(self):
+        channels = ["71\tNews One", "72\tNews Two"]
+        self.xtream_fixture(channels, [])
+        requests = self.xtream_player()
+
+        result = self.run_xtream("search", "--cached")
+        self.assertEqual((result.returncode, result.stdout.splitlines()), (0, channels), result.stderr)
+        self.assertFalse((self.home / "xtream-vault-calls").exists())
+        result = self.run_xtream("play", "71")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([command[1] for command in requests], ["http://provider.invalid/live/fixture/demo/71.ts"])
+        self.assertFalse((self.home / "xtream-picker-calls").exists())
 
     def test_sessionless_redirect_disables_tty_color(self):
         code = r"""
