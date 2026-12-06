@@ -10,7 +10,8 @@ This is the only agent instruction file in this repository. Do not create `CLAUD
 Rules every agent follows in every project live in `ansible/roles/agentics/files/instructions.md`;
 the `agentics` role writes them to each installed agent's home (`~/.copilot/instructions/`,
 `~/.codex/AGENTS.md`, and the OpenCode, Claude, and Gemini equivalents). Custom agents and
-prompts stay in VS Code Settings Sync, not here.
+prompts stay in VS Code Settings Sync, not here; `agentics` links `~/.copilot/agents` to the
+synced VS Code `prompts` folder so Copilot CLI sessions find them.
 
 ## commands
 
