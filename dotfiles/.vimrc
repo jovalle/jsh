@@ -195,7 +195,11 @@ if !exists("$SSHHOME")
   Plug 'fatih/vim-go', { 'do': ':GoUpdateBinaries' }
 
   " General-purpose command-line fuzzy finder
-  Plug 'junegunn/fzf', { 'do': { -> fzf#install() } }
+  if isdirectory('/home/linuxbrew/.linuxbrew/opt/fzf')
+    set rtp+=/home/linuxbrew/.linuxbrew/opt/fzf
+  else
+    Plug 'junegunn/fzf', { 'do': { -> fzf#install() } }
+  endif
   Plug 'junegunn/fzf.vim'
 
   " Initialize plugin system
