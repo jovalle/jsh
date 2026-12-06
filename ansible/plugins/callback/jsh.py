@@ -76,6 +76,7 @@ PACKAGES = {
     "pip",
 }
 SUDO_ERRORS = ("a password is required", "Missing sudo password", "incorrect sudo password")
+ROLE_RECAP = "Report failed roles"
 
 
 def _short(action: str) -> str:
@@ -247,7 +248,7 @@ class CallbackModule(CallbackBase):
             self._close()
             self._group = group
             self._emit("group", group, self._groups[group][1])
-        elif task.name == "Host configuration roles succeeded":
+        elif task.name == ROLE_RECAP:
             self._close()
         elif self._group is not None and task.name:
             self._emit("progress", task.name)
@@ -292,21 +293,28 @@ class CallbackModule(CallbackBase):
         never = changed_when is False or changed_when == [False]
         return never and declared is False
 
-    def _passthrough(self, raw: dict) -> bool:
+    def _passthrough(self, raw: dict) -> tuple[bool, bool]:
+        """Forward helper events and return whether they include a failure."""
         stdout = raw.get("stdout")
         if not isinstance(stdout, str) or MARKER not in stdout:
-            return False
+            return False, False
         # str.splitlines() would also split at the marker, so split on newlines only.
-        opened = False
+        forwarded = opened = failed = False
         for line in stdout.split("\n"):
             if line.startswith(MARKER):
                 self._write(line)
-                opened = opened or line[len(MARKER) :].startswith("step\t")
+                forwarded = True
+                event, _, fields = line[len(MARKER) :].partition("\t")
+                opened = opened or event == "step"
+                if (event == "item" and fields.startswith("fail\t")) or (
+                    event == "taskend" and fields.partition("\t")[0] != "0"
+                ):
+                    failed = True
         # The script's steps are its own; close them so later tasks report under the group.
         if opened:
             self._emit("stepclose")
             self._step = False
-        return True
+        return forwarded, failed
 
     def _done(self, result, item: bool = False) -> None:
         task, raw = result._task, result._result
@@ -317,7 +325,8 @@ class CallbackModule(CallbackBase):
             if not raw.get("skipped"):
                 self._item(task.name, raw.get("msg", ""))
             return
-        if self._passthrough(raw) or self._silent(task, action):
+        forwarded, _ = self._passthrough(raw)
+        if forwarded or self._silent(task, action):
             return
         text = self._text(result, item)
         if not raw.get("changed"):
@@ -349,21 +358,33 @@ class CallbackModule(CallbackBase):
         raw = result._result
         if not item and "results" in raw:
             return
-        self._passthrough(raw)
-        self._item("fail", f"{self._text(result, item)} failed")
-        details = []
-        for key in ("msg", "stderr", "module_stderr", "stdout"):
+        _, reported = self._passthrough(raw)
+        message = raw.get("msg")
+        details = message.strip().splitlines() if isinstance(message, str) else []
+        if _short(result._task.action) == "fail" and details:
+            # The final fail task preserves Ansible's exit status after rescued roles.
+            if result._task.name == ROLE_RECAP and details[0].startswith("Failed roles: "):
+                self._item("info", details[0])
+                return
+            self._item("fail", details.pop(0))
+        elif not reported:
+            label = self._text(result, item)
+            status = raw.get("rc")
+            suffix = f" (exit {status})" if status else ""
+            self._item("fail", f"Task “{label}” failed{suffix}")
+        if raw.get("rc") and details == ["The command exited with a non-zero return code."]:
+            details = []
+        for key in ("stderr", "module_stderr", "stdout"):
             value = raw.get(key)
             if isinstance(value, str) and value.strip():
                 details.extend(
                     line for line in value.split("\n") if line.strip() and MARKER not in line
                 )
-                if key != "msg":
-                    break
+                break
         for line in details[-10:]:
             self._emit("item", "output", line)
         if any(error in json.dumps(raw, default=str) for error in SUDO_ERRORS):
-            self._emit("item", "notice", "run `sudo -v` first, then rerun")
+            self._emit("item", "notice", "Run `sudo -v` in this terminal, then retry the command")
 
     def v2_runner_on_ok(self, result):
         self._done(result)

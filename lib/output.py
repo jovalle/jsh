@@ -76,9 +76,12 @@ def _code_spans(text: str, color: bool) -> List[Tuple[str, int]]:
     return tokens
 
 
-def format_notice(text: str, width: int = 0, color: bool = False) -> List[str]:
-    """Format one Action needed entry as a bullet with a hanging indent."""
-    bullet = "  " + _paint("•", "1;33", color) + " "
+def format_entry(
+    text: str, width: int = 0, color: bool = False, *, kind: str = "notice"
+) -> List[str]:
+    """Wrap a summary entry with a hanging indent, keeping commands together."""
+    symbol, code = SYMBOLS["fail"] if kind == "fail" else ("•", "1;33")
+    bullet = "  " + _paint(symbol, code, color) + " "
     indent = "    "
     lines: List[str] = []
     line, used = "", 0
@@ -268,6 +271,8 @@ class Renderer:
         base = f"{frame} {ing} {obj}..."
         limit = self._width() - 1
         shown_base = base[:limit]
+        if progress == f"{ing} {obj}":
+            progress = ""
         shown_suffix = f"  {progress}"[:limit] if progress else ""
         line = _paint(shown_base, "1", self.color)
         if shown_suffix:
@@ -361,10 +366,15 @@ class Renderer:
         notices = self._report_lines("notices")
         counts = {kind: events.count(kind) for kind in CHANGE_KINDS}
         self._write()
-        if failures or (status is not None and status != "0"):
+        failed = bool(failures) or status not in (None, "0")
+        if status in ("130", "143"):
+            summary = _paint("Interrupted", "1;33", self.color)
+        elif failed:
             summary = _paint("Finished with errors", "1;31", self.color)
         elif self.preview:
             summary = "Preview complete"
+        elif notices:
+            summary = _paint("Finished with notices", "1;33", self.color)
         else:
             summary = _paint("Ready", "1;32", self.color)
         total = sum(counts.values())
@@ -374,7 +384,7 @@ class Renderer:
             for kind in CHANGE_KINDS:
                 if counts[kind]:
                     summary += f"  {counts[kind]} {kind}"
-        elif notices:
+        elif failed or notices:
             summary += "  No changes made"
         else:
             summary += "  Everything is current"
@@ -388,17 +398,17 @@ class Renderer:
         self._write(summary)
         if self.preview:
             self._write("No settings changed")
-        if failures:
+        width = self._width() if self.tty else 0
+        for kind, entries, title, code in (
+            ("fail", failures, "Failed", "1;31"),
+            ("notice", notices, "Action needed", "1;33"),
+        ):
+            if not entries:
+                continue
             self._write()
-            self._write(_paint("Failed", "1;31", self.color))
-            for failure in failures:
-                self._write("  {} {}".format(_paint("✕", "31", self.color), failure))
-        if notices:
-            self._write()
-            self._write(_paint("Action needed", "1;33", self.color))
-            width = self._width() if self.tty else 0
-            for notice in notices:
-                for line in format_notice(notice, width, self.color):
+            self._write(_paint(title, code, self.color))
+            for entry in entries:
+                for line in format_entry(entry, width, self.color, kind=kind):
                     self._write(line)
 
     def feed(self, line: str) -> bool:
@@ -469,14 +479,14 @@ class Renderer:
                 self._task = None
                 self._progress = ""
             if status != "0":
-                self._item("fail", f"{label} failed ({_sanitize(status)})")
+                self._item("fail", f"{label} (exit {_sanitize(status)})")
                 tail = self._log_lines(Path(saved_text))[-10:]
                 indent = min(
                     (len(line) - len(line.lstrip(" ")) for line in tail if line.strip()), default=0
                 )
                 for output in tail:
                     self._item("output", output[indent:])
-                self._item("output", f"Log: {_sanitize(saved_text)}")
+                self._item("output", f"Log: {_display_path(_sanitize(saved_text))}")
         elif event == "end":
             status = values[1] if len(values) > 1 else None
             self._finish_step(stopped=status in ("130", "143"))

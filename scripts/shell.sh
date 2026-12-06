@@ -30,7 +30,7 @@ while IFS=' ' read -r name url; do
           jsh::info "${name}: could not check for updates"
         fi
       else
-        jsh::task "updating ${name}" git -C "${destination}" pull --quiet --ff-only
+        jsh::task "Updating ${name}" git -C "${destination}" pull --quiet --ff-only
         if [[ $(git -C "${destination}" rev-parse HEAD) != "${before}" ]]; then
           jsh::changed "${name} updated" "${name} is behind"
         else
@@ -41,12 +41,13 @@ while IFS=' ' read -r name url; do
       jsh::ok "${name} is cloned"
     fi
   elif [[ -e ${destination} || -L ${destination} ]]; then
-    jsh::notice "${destination} is not a Git checkout; leaving it alone"
+    jsh::fail "${destination} is not a Git checkout"
+    jsh::notice "Move \`${destination}\` aside before retrying the shell setup"
     exit 1
   else
     jsh::internet "${name}" || continue
     jsh::run mkdir -p -- "${vendor}"
-    jsh::task "installing ${name}" git clone --depth 1 -- "${url}" "${destination}"
+    jsh::task "Installing ${name}" git clone --depth 1 -- "${url}" "${destination}"
     jsh::added "${name} cloned" "${name} is missing"
   fi
 done <<'PLUGINS'
@@ -62,7 +63,7 @@ if [[ -r ${installer} ]]; then
   pinned=$(sed -n 's/^version=//p' "${installer}" | head -n 1)
   if [[ ! -x ${vendor}/fzf/bin/fzf ]]; then
     if jsh::internet "fzf binary"; then
-      jsh::task "installing fzf binary" "${installer}" --bin
+      jsh::task "Installing the fzf binary" "${installer}" --bin
       jsh::added "fzf installed" "fzf is not installed"
     fi
   else
@@ -71,7 +72,7 @@ if [[ -r ${installer} ]]; then
     if [[ -n ${pinned} && ${current} == "${pinned}" ]]; then
       jsh::ok "fzf is ${pinned}"
     elif jsh::internet "fzf ${pinned}"; then
-      jsh::task "installing fzf binary" "${installer}" --bin
+      jsh::task "Installing the fzf binary" "${installer}" --bin
       jsh::changed "fzf set ${pinned}" "fzf is ${current}"
     fi
   fi
@@ -107,5 +108,5 @@ if [[ -f ${atuin_config} && -L ${XDG_CONFIG_HOME:-${HOME}/.config}/atuin/config.
   fi
   jsh::removed "${atuin_config} removed" "${atuin_config} shadows managed config"
 else
-  jsh::ok "Atuin config does not shadow managed config"
+  jsh::ok "No conflicting Atuin configuration"
 fi
