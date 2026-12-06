@@ -262,6 +262,7 @@ packages_roles:
       casks:
         - foobar2000
         - macdown-3000
+        - obsidian
   desktop:
     darwin:
       brew:

@@ -8,6 +8,7 @@ packages_roles_extra: {}
 
 # Casks that count as installed when the app exists outside Homebrew.
 packages_cask_apps:
+  obsidian: /Applications/Obsidian.app
   sublime-text: /Applications/Sublime Text.app
 
 packages_brew_env:

@@ -1,0 +1,19 @@
+{
+  "autoSaveInterval": 1,
+  "autoPullOnBoot": true,
+  "pullBeforePush": true,
+  "disablePush": false,
+  "differentIntervalCommitAndPush": false,
+  "autoBackupAfterFileChange": false,
+  "setLastSaveToLastCommit": false,
+  "customMessageOnAutoBackup": false,
+  "autoCommitGlobMode": "exclude",
+  "autoCommitGlobs": "",
+  "syncMethod": "merge",
+  "updateSubmodules": false,
+  "basePath": "",
+  "gitDir": "",
+  "limitToVault": true,
+  "commitMessage": "chore(notes): sync vault",
+  "autoCommitMessage": "chore(notes): sync vault"
+}
