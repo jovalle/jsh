@@ -4,7 +4,9 @@
 import argparse
 import configparser
 import fcntl
+from functools import cache
 import gzip
+from http.client import HTTPException
 import itertools
 import json
 import os
@@ -26,19 +28,26 @@ ACCOUNT_ENV = {
     "password": "XTREAM_PASSWORD",
     "user_agent": "XTREAM_USER_AGENT",
 }
+PLAYBACK_FAILED = "Could not send the selected channel to mpv."
 
 
+class PlaybackError(Exception):
+    """An mpv handoff failure that the picker can show."""
+
+
+@cache
 def load_account():
     overrides = {key: os.environ[var] for key, var in ACCOUNT_ENV.items() if var in os.environ}
     account = {}
     if not all(overrides.get(key) for key in ("url", "username", "password")):
-        path = Path(os.environ.get("XTREAM_CONFIG") or Path(__file__).resolve().parent.parent
-                    / "local" / "xtream.conf").expanduser()
+        bin_dir = Path(__file__).resolve().parent
+        bundled_vault = bin_dir / "vault"
+        path = Path(os.environ.get("XTREAM_CONFIG") or bin_dir.parent / "local" / "xtream.conf").expanduser()
         settings = configparser.ConfigParser(interpolation=None)
         try:
             with path.open(encoding="utf-8") as config:
                 settings.read_file(config)
-            vault = settings["xtream"]["vault"]
+            vault = settings["xtream"].get("vault", str(bundled_vault))
             reference = settings["xtream"]["account"]
         except (OSError, KeyError, ValueError, configparser.Error):
             raise SystemExit(
@@ -46,9 +55,15 @@ def load_account():
             ) from None
         if not reference.startswith("vault://technis/"):
             raise SystemExit("xtream.conf needs a vault://technis/ account reference.")
+        helper = shutil.which(os.path.expanduser(vault))
+        if helper is None or Path(helper).resolve() == bundled_vault:
+            helper = str(bundled_vault)
+        else:
+            # Older Technis helpers already know the project and take a relative path.
+            reference = reference.removeprefix("vault://technis/")
         try:
             result = subprocess.run(
-                [os.path.expanduser(vault), "get", reference.removeprefix("vault://technis/")],
+                [helper, "get", reference],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=10,
             )
             account = json.loads(result.stdout)
@@ -74,24 +89,40 @@ def load_account():
     return account
 
 
-def refresh_catalog(cache):
+def read_player_api(*, action=None):
     account = load_account()
-    query = urlencode({
+    params = {
         "username": account["username"],
         "password": account["password"],
-        "action": "get_live_streams",
-    })
+    }
+    if action is not None:
+        params["action"] = action
     headers = {"Accept-Encoding": "gzip"}
     if account["user_agent"]:
         headers["User-Agent"] = account["user_agent"]
-    request = Request(f'{account["url"]}/player_api.php?{query}', headers=headers)
+    request = Request(f'{account["url"]}/player_api.php?{urlencode(params)}', headers=headers)
+    with urlopen(request, timeout=15) as response:
+        if response.headers.get("Content-Encoding", "").lower() == "gzip":
+            with gzip.GzipFile(fileobj=response) as data:
+                return json.load(data)
+        return json.load(response)
+
+
+def connection_counts():
     try:
-        with urlopen(request, timeout=15) as response:
-            if response.headers.get("Content-Encoding", "").lower() == "gzip":
-                with gzip.GzipFile(fileobj=response) as data:
-                    channels = json.load(data)
-            else:
-                channels = json.load(response)
+        info = read_player_api()["user_info"]
+        counts = [str(info[field]) for field in ("active_cons", "max_connections")]
+        if not all(count.isascii() and count.isdecimal() for count in counts):
+            raise ValueError("Invalid connection counts")
+        active, limit = (int(count) for count in counts)
+    except (OSError, EOFError, HTTPException, ValueError, KeyError, TypeError):
+        raise SystemExit("Could not get the connection count from the Xtream provider.") from None
+    return active, limit
+
+
+def refresh_catalog(cache):
+    try:
+        channels = read_player_api(action="get_live_streams")
         if not isinstance(channels, list) or not channels:
             raise ValueError("Invalid channel list")
         lines = [
@@ -136,21 +167,67 @@ def search_channels(channels, query):
                 yield line
 
 
+def run_picker(channels, query, *options, env=None):
+    picker = shutil.which("fzf")
+    if picker is None:
+        raise SystemExit("fzf is required for the picker. Run 'xtream search' and use a channel ID.")
+    try:
+        result = subprocess.run(
+            [picker, "--no-multi", "--delimiter", "\t", "--with-nth=2..",
+             "--prompt=Channel> ", "--query", query, *options],
+            input="\n".join(channels), stdout=subprocess.PIPE, text=True, env=env,
+        )
+    except OSError:
+        raise SystemExit("Could not open the channel picker.") from None
+    if result.returncode in (1, 130):
+        return ""
+    if result.returncode:
+        raise SystemExit("Could not open the channel picker.")
+    return result.stdout
+
+
 def select_channel(channels, query):
     matches = list(search_channels(channels, query))
     if len(matches) == 1:
         return matches[0]
-    if shutil.which("fzf") is None:
-        raise SystemExit("fzf is required for the picker. Run 'xtream search' and use a channel ID.")
-    result = subprocess.run(
-        ["fzf", "--no-multi", "--delimiter", "\t", "--with-nth=2..",
-         "--prompt=Channel> ", "--query", query, "--select-1", "--exit-0"],
-        input="\n".join(matches or channels), stdout=subprocess.PIPE, text=True,
-    )
-    if result.returncode in (1, 130):
-        return ""
-    result.check_returncode()
-    return result.stdout.strip()
+    return run_picker(matches or channels, query, "--select-1", "--exit-0").strip()
+
+
+def browse_channels(player, cache):
+    channels = read_catalog(cache)
+    env = os.environ.copy()
+    # Global fzf defaults can bypass Enter or change the picker output format.
+    env.pop("FZF_DEFAULT_OPTS", None)
+    env.pop("FZF_DEFAULT_OPTS_FILE", None)
+    query = current = error = ""
+    while True:
+        header = "\n".join(filter(None, (current, error, "Enter to switch · Esc to exit")))
+        output = run_picker(
+            channels, query, "--print-query", "--no-select-1", "--no-exit-0",
+            "--bind", "enter:accept-non-empty,esc:abort,ctrl-c:abort", "--header", header, env=env,
+        )
+        query, _, selection = output.partition("\n")
+        if not selection:
+            return
+        value, _, title = selection.rstrip("\n").partition("\t")
+        try:
+            channel_id = int(value)
+        except ValueError:
+            channel_id = 0
+        if channel_id < 1:
+            error = "Channel ID must be positive."
+            continue
+        title = title or f"Xtream Live TV ({channel_id})"
+        print(f"Opening {title}…", file=sys.stderr)
+        try:
+            play_channel(player, load_account(), channel_id, title, keep_focus=True)
+        except PlaybackError as failure:
+            error = str(failure)
+        except (OSError, ValueError):
+            error = PLAYBACK_FAILED
+        else:
+            current = f"Selected {title}"
+            error = ""
 
 
 def connect_player(path):
@@ -167,7 +244,20 @@ def connect_player(path):
     return client
 
 
-def play_channel(player, account, channel_id, title):
+def player_focus_options(player, env):
+    try:
+        options = subprocess.run(
+            [player, "--no-config", "--list-options"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if any(line.lstrip().startswith(b"--focus-on ") for line in options.stdout.splitlines()):
+        return ["--focus-on=never"]
+    return []
+
+
+def play_channel(player, account, channel_id, title, *, keep_focus=False):
     username = quote(account["username"], safe="")
     password = quote(account["password"], safe="")
     url = f'{account["url"]}/live/{username}/{password}/{channel_id}.ts'
@@ -175,7 +265,7 @@ def play_channel(player, account, channel_id, title):
     runtime.mkdir(mode=0o700, exist_ok=True)
     status = runtime.lstat()
     if status.st_uid != os.getuid() or not stat.S_ISDIR(status.st_mode) or status.st_mode & 0o077:
-        raise SystemExit("Xtream needs a private directory for its mpv socket.")
+        raise PlaybackError("Xtream needs a private directory for its mpv socket.")
     path = runtime / "mpv"
 
     # Concurrent requests share one player, including during its first launch.
@@ -186,12 +276,13 @@ def play_channel(player, account, channel_id, title):
             if path.is_socket():
                 path.unlink()
             env = {key: value for key, value in os.environ.items() if key not in ACCOUNT_ENV.values()}
+            focus_options = player_focus_options(player, env) if keep_focus else []
             process = subprocess.Popen(
                 [player, "--no-config", "--no-terminal", "--no-ytdl", "--no-autoload-files",
                  "--no-save-position-on-quit", "--no-resume-playback",
                  "--profile=low-latency", "--cache-secs=2", "--network-timeout=10",
                  "--sid=no", "--secondary-sid=no", "--sub-auto=no", "--no-sub-visibility",
-                 "--idle=yes", "--force-window=immediate", f"--input-ipc-server={path}"],
+                 "--idle=yes", "--force-window=immediate", f"--input-ipc-server={path}", *focus_options],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True, env=env,
             )
@@ -201,7 +292,7 @@ def play_channel(player, account, channel_id, title):
                 client = connect_player(path)
             if client is None:
                 process.terminate()
-                raise SystemExit("mpv did not open its Xtream control socket.")
+                raise PlaybackError("mpv did not open its Xtream control socket.")
 
         options = {
             "force-media-title": title, "sid": "no", "secondary-sid": "no",
@@ -217,15 +308,16 @@ def play_channel(player, account, channel_id, title):
                 reply = json.loads(line)
                 if reply.get("request_id") == 1:
                     if reply.get("error") != "success":
-                        raise SystemExit("mpv could not switch to the selected channel.")
+                        raise PlaybackError("mpv could not switch to the selected channel.")
                     return
-        raise SystemExit("mpv closed its Xtream control socket before switching channels.")
+        raise PlaybackError("mpv closed its Xtream control socket before switching channels.")
 
 
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Run xtream with no arguments to open the channel picker. Credentials come from "
+        epilog="Run xtream with no arguments to switch channels from the picker. Press Enter to "
+               "switch and Esc or Ctrl-C to leave playback running. Credentials come from "
                "XTREAM_URL, XTREAM_USERNAME and XTREAM_PASSWORD or local/xtream.conf in the jsh "
                "checkout. XTREAM_CONFIG selects another file; XTREAM_USER_AGENT overrides the "
                "account's user agent.",
@@ -238,6 +330,8 @@ def main():
     playing = commands.add_parser("play", help="Play a channel by name or ID")
     playing.add_argument("channel", nargs="*", help="Channel name or numeric ID")
     commands.add_parser("refresh", help="Download the current live lineup")
+    showing = commands.add_parser("show", help="Show Xtream account information")
+    showing.add_argument("target", choices=["connections"], help="Show the active connections and account limit")
     args = parser.parse_args()
 
     cache_home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
@@ -252,19 +346,22 @@ def main():
     elif args.command == "refresh":
         count = refresh_catalog(cache)
         print(f"Cached {count:,} live channels.")
+    elif args.command == "show":
+        active, limit = connection_counts()
+        print(f"Active connections: {active} of {limit}")
     else:
         player = shutil.which("mpv")
         if player is None:
             parser.exit(1, "mpv is required to play channels.\n")
-        query = " ".join(args.channel) if args.command == "play" else ""
+        if args.command is None:
+            browse_channels(player, cache)
+            return
+        query = " ".join(args.channel)
         title = ""
         try:
             channel_id = int(query)
         except ValueError:
-            try:
-                selection = select_channel(read_catalog(cache), query)
-            except subprocess.CalledProcessError:
-                parser.exit(1, "Could not open the channel picker.\n")
+            selection = select_channel(read_catalog(cache), query)
             if not selection:
                 return
             value, _, title = selection.partition("\t")
@@ -275,8 +372,10 @@ def main():
         account = load_account()
         try:
             play_channel(player, account, channel_id, title or f"Xtream Live TV ({channel_id})")
+        except PlaybackError as error:
+            parser.exit(1, f"{error}\n")
         except (OSError, ValueError):
-            parser.exit(1, "Could not send the selected channel to mpv.\n")
+            parser.exit(1, f"{PLAYBACK_FAILED}\n")
 
 
 if __name__ == "__main__":
