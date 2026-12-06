@@ -24,5 +24,15 @@
   check_mode: false
   when: jsh_platform == 'darwin' and apps_decoder_enabled | bool
 
+- name: Obsidian notes vault
+  ansible.builtin.command:
+    argv:
+      - "{{ jsh_root }}/ansible/roles/apps/files/obsidian/setup.sh"
+  environment: "{{ jsh_script_env }}"
+  register: apps_obsidian
+  changed_when: apps_obsidian.stdout is reported_change
+  check_mode: false
+  when: jsh_platform == 'darwin'
+
 - name: Pending handlers run
   ansible.builtin.meta: flush_handlers

@@ -5312,6 +5312,174 @@ class AnsibleChecks(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
 
+    def test_obsidian_setup_previews_and_preserves_existing_state(self):
+        helper = ROOT / "ansible/roles/apps/files/obsidian/setup.sh"
+        fixture = self.home / "fixture"
+        parent = self.home / "Projects with spaces/parent"
+        config = self.home / ".config/jsh/obsidian/setup.json"
+        config.parent.mkdir(parents=True)
+        fixture.mkdir()
+        for name in ("public", "private"):
+            repo = fixture / name
+            subprocess.run(
+                ["git", "init", "-qb", "main", str(repo)], env=self.env, check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+                 "user.email=test@example.invalid", "commit", "-qm", "seed", "--allow-empty"],
+                env=self.env,
+                check=True,
+            )
+        config.write_text(json.dumps({
+            "parent": str(parent),
+            "parent_repo": "https://example.invalid/public",
+            "repo": "https://example.invalid/private",
+            "branch": "main",
+        }))
+        self.tool("curl", r"""
+while [ "$1" != --output ]; do shift; done
+case $3 in
+  https://github.com/Vinzent03/obsidian-git/releases/download/2.44.0/*)
+    printf 'fixture: %s\n' "${3##*/}" > "$2" ;;
+  *) exit 1 ;;
+esac
+printf '%s\n' "${3##*/}" >> "$HOME/downloads"
+""")
+        self.tool("sha256sum", r"""
+if [ "${MOCK_BAD_ASSET:-0}" = 1 ] && [ "${1##*/}" = main.js ]; then
+    printf 'bad checksum\n'
+    exit 0
+fi
+case $1 in
+  */manifest.json) digest=5e00a9693bb8d5b8d4f8f16f86192fdff82cb79f862db34615e59d1fe2bcb069 ;;
+  */main.js) digest=9551342c59faeae3b9b991227e5cbcf6c3e3bc8ddb8f6576fb54c9603af57d74 ;;
+  */styles.css) digest=0cfd2d250ce97b289bc57cd58debceef4aaa8dd69a71ac9a6d6bf9b05362e81d ;;
+  *) exec shasum -a 256 "$1" ;;
+esac
+printf '%s  %s\n' "$digest" "$1"
+""")
+        env = self.env | {
+            "JSH_ROOT": str(ROOT),
+            "JSH_PLATFORM": "darwin" if os.uname().sysname == "Darwin" else "debian",
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_STATE_HOME": str(self.home / "state"),
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": f"url.{fixture}/.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://example.invalid/",
+            "GIT_CONFIG_KEY_1": "protocol.file.allow",
+            "GIT_CONFIG_VALUE_1": "always",
+        }
+        jq = shutil.which("jq")
+        self.assertIsNotNone(jq)
+        (self.tools / "jq").symlink_to(jq)
+
+        def run(*arguments, **overrides):
+            return subprocess.run(
+                ["bash", str(helper), *arguments], env=env | overrides,
+                capture_output=True, text=True, timeout=30,
+            )
+
+        preview = run("--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertFalse(parent.exists())
+        self.assertFalse((self.home / "downloads").exists())
+        mirror = run(JSH_MIRRORS_ONLY="1")
+        self.assertEqual(mirror.returncode, 0, mirror.stdout + mirror.stderr)
+        self.assertFalse(parent.exists())
+
+        failed = run(MOCK_BAD_ASSET="1")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertIn("checksum mismatch", failed.stdout)
+        self.assertFalse((parent / "notes/notes/.obsidian").exists())
+
+        registry = self.home / "Library/Application Support/obsidian/obsidian.json"
+        registry.parent.mkdir(parents=True)
+        other = {"path": "/other", "open": True, "ts": 10}
+        registry.write_text(json.dumps({"vaults": {"other": other}}))
+        first = run()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        checkout = parent / "notes"
+        vault = checkout / "notes"
+        installed = vault / ".obsidian"
+        plugin = installed / "plugins/obsidian-git"
+        settings = plugin / "data.json"
+        data = json.loads(settings.read_text())
+        git_binary = plugin / "git.sh"
+        self.assertEqual(data["gitPath"], str(git_binary))
+        gui_env = self.env | {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+        result = subprocess.run(
+            [str(git_binary), "-c", 'alias.jsh-path=!printf "%s\\n" "$PATH"', "jsh-path"],
+            cwd=checkout,
+            env=gui_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.strip().split(":")[-6:],
+            ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
+        )
+        self.assertTrue(data["autoPullOnBoot"])
+        self.assertEqual(data["autoSaveInterval"], 1)
+        self.assertTrue(data["limitToVault"])
+        self.assertFalse(data["disablePush"])
+        self.assertEqual(json.loads((installed / "community-plugins.json").read_text()),
+                         ["obsidian-git"])
+        self.assertEqual((plugin / "main.js").read_text(), "fixture: main.js\n")
+        subprocess.run(
+            ["git", "-C", str(checkout), "check-ignore", "--quiet",
+             "notes/.obsidian/plugins/obsidian-git/data.json"],
+            env=env,
+            check=True,
+        )
+        gitlink = subprocess.check_output(
+            ["git", "-C", str(parent), "ls-files", "--stage", "--", "notes"],
+            env=env, text=True,
+        )
+        self.assertTrue(gitlink.startswith("160000 "))
+        self.assertEqual(
+            subprocess.check_output(
+                ["git", "-C", str(checkout), "rev-parse", "--abbrev-ref", "@{upstream}"],
+                env=env, text=True,
+            ).strip(),
+            "origin/main",
+        )
+        self.assertEqual(json.loads(registry.read_text())["vaults"]["other"], other)
+        self.assertIn(str(vault), [x["path"] for x in
+                      json.loads(registry.read_text())["vaults"].values()])
+
+        (vault / "draft.md").write_text("Uncommitted draft")
+        (installed / "community-plugins.json").write_text('["other", "obsidian-git"]')
+        del data["gitPath"]  # Obsidian Git migrates the binary path to device storage on load.
+        settings.write_text(json.dumps(data | {"showBranchStatusBar": False}))
+        gitmodules = parent / ".gitmodules"
+        with gitmodules.open("a") as file:
+            file.write("# Local edit\n")
+        snapshots = {path: path.read_bytes() for path in (
+            settings, registry, installed / "community-plugins.json", self.home / "downloads",
+            gitmodules,
+        )}
+        again = run()
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual((vault / "draft.md").read_text(), "Uncommitted draft")
+        for path, content in snapshots.items():
+            self.assertEqual(path.read_bytes(), content, path)
+        self.assertFalse((self.home / "Library/LaunchAgents").exists())
+
+        subprocess.run(
+            ["git", "-C", str(checkout), "switch", "--quiet", "--detach"], env=env, check=True
+        )
+        reattached = run()
+        self.assertEqual(reattached.returncode, 0, reattached.stdout + reattached.stderr)
+        self.assertEqual(
+            subprocess.check_output(
+                ["git", "-C", str(checkout), "branch", "--show-current"], env=env, text=True,
+            ).strip(),
+            "main",
+        )
+        self.assertEqual((vault / "draft.md").read_text(), "Uncommitted draft")
+
     def test_native_desktop_packages_are_discovered(self):
         self.tool(
             "dpkg-query",
@@ -7227,7 +7395,10 @@ exec /usr/bin/stat "$@"
             "apps": {
                 "darwin": {
                     "brew": ["spicetify-cli"],
-                    "casks": "android-platform-tools citrix-workspace foobar2000 macdown-3000 signal spotify tailscale-app todoist-app vorssaint zoom".split(),
+                    "casks": (
+                        "android-platform-tools citrix-workspace foobar2000 macdown-3000 "
+                        "obsidian signal spotify tailscale-app todoist-app vorssaint zoom"
+                    ).split(),
                 },
                 **linux(flatpak=["com.spotify.Client", "com.todoist.Todoist"]),
             },
