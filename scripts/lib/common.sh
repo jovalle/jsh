@@ -460,7 +460,9 @@ jsh::playbook() {
   [[ ${JSH_UPDATE:-0} != 1 ]] || update=true
   [[ ${JSH_KEEP_APPS:-0} != 1 ]] || keep=true
   [[ ${JSH_DRY_RUN} != 1 ]] || preview=(--check)
+  # Ansible's SSH agent support imports DSA, which newer cryptography releases deprecate.
   ANSIBLE_CONFIG="${JSH_ROOT}/ansible/ansible.cfg" ANSIBLE_STDOUT_CALLBACK=jsh ANSIBLE_NOCOLOR=1 \
+    PYTHONWARNINGS="${PYTHONWARNINGS:+${PYTHONWARNINGS},}ignore:DSA is deprecated:UserWarning" \
     "${home}/venv/bin/ansible-playbook" "${JSH_ROOT}/ansible/site.yml" --limit "${limit}" --tags "${tags}" \
     ${preview[@]+"${preview[@]}"} --diff -e "{\"jsh_update\": ${update}, \"jsh_keep_apps\": ${keep}}"
 }
