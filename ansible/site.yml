@@ -203,7 +203,7 @@
           ansible.builtin.set_fact:
             jsh_failed_roles: "{{ jsh_failed_roles + ['agentics'] }}"
 
-    - name: Host configuration roles succeeded
+    - name: Report failed roles
       ansible.builtin.fail:
         msg: "Failed roles: {{ jsh_failed_roles | join(', ') }}"
       when: jsh_failed_roles | length > 0

@@ -211,12 +211,13 @@ for group; do
     continue
   fi
   code=0
+  jsh::_report_count "__DOLLAR__JSH_REPORT/failures"
+  start=__DOLLAR___jsh_count
   if [[ -f __DOLLAR__JSH_ROOT/scripts/__DOLLAR__group.sh ]]; then
     bash "__DOLLAR__JSH_ROOT/scripts/__DOLLAR__group.sh" || code=__DOLLAR__?
   fi
   if ((code)); then
-    printf "\036item\tfail\t%s failed (%s)\n" "__DOLLAR__group" "__DOLLAR__code"
-    printf "%s failed (%s)\n" "__DOLLAR__group" "__DOLLAR__code" >>"__DOLLAR__JSH_REPORT/failures"
+    jsh::_fail_if_silent "__DOLLAR__group" "__DOLLAR__code" "__DOLLAR__start"
     status=2
   fi
   printf "\036stepclose\n"
@@ -840,7 +841,7 @@ exit "__DOLLAR__status"
         output = self.run_interrupted_plain_installer("exit 0\n", parent_wait=True)
         self.assertIn("✕ Stopped detecting platform", output)
         self.assertNotIn("✕ core  Bootstrap packages and the checkout link", output)
-        self.assertIn("Finished with errors", output)
+        self.assertIn("Interrupted  No changes made", output)
 
     def test_plain_installer_interrupt_reports_child_step(self):
         output = self.run_interrupted_plain_installer(
@@ -851,7 +852,7 @@ exit "__DOLLAR__status"
         )
         self.assertIn("✕ Stopped checking packages", output)
         self.assertNotIn("✕ core  Bootstrap packages and the checkout link", output)
-        self.assertIn("Finished with errors", output)
+        self.assertIn("Interrupted  1 added", output)
 
     def test_installer_detects_platform_and_skips_other_platform_groups(self):
         checkout = self.installer_scope_fixture()
@@ -998,7 +999,7 @@ exit "__DOLLAR__status"
             self.env | {"NO_COLOR": "1", "JSH_PLATFORM": "darwin"},
         )
         lines = [line.split("\r\x1b[K")[-1] for line in display.split("\r\n")]
-        self.assertIn("› maintenance", lines, display)
+        self.assertIn("› maintenance  Software updates", lines, display)
         self.assertTrue(any(line.startswith("› apps") for line in lines), display)
         self.assertTrue(any(line.startswith("Ready  ") for line in lines), display)
 
@@ -1155,7 +1156,7 @@ exit "__DOLLAR__status"
                         )
                     else:
                         self.assertIn(f"unknown option or role: {argument}", result.stderr)
-                        self.assertIn("rerun with names from make list roles", result.stderr)
+                        self.assertIn("Run make list roles to see the available roles.", result.stderr)
                     self.assertEqual(result.stdout, "")
                     self.assertFalse((self.home / ".jsh").exists())
 
@@ -1334,10 +1335,11 @@ printf '\\nRELOAD_RESULT:%s:%s\\n' "$([[ $$ == "$before" ]] && printf same)" "$J
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         output = result.stdout + result.stderr
-        self.assertIn("✕ patches failed (1)", output)
+        self.assertIn("✕ patches failed (exit 1)", output)
         self.assertIn("Finished with errors", output)
         self.assertIn("1 changed", output)
-        self.assertIn("2 failed", output)
+        self.assertIn("1 failed", output)
+        self.assertNotIn("Host configuration failed", output)
         self.assertEqual(output.count("Restart app"), 2, output)
         self.assertIn("Action needed", output)
         self.assertNotIn("completed (bootstrap)", output)
@@ -1359,8 +1361,8 @@ false
             timeout=20,
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines().count("✕ apps failed (1)"), 1, result.stdout)
-        self.assertIn("Failed\n  ✕ apps failed (1)", result.stdout)
+        self.assertEqual(result.stdout.splitlines().count("✕ apps failed (exit 1)"), 1, result.stdout)
+        self.assertIn("Failed\n  ✕ apps failed (exit 1)", result.stdout)
 
     def test_configure_continues_to_the_last_group_after_earlier_failure(self):
         checkout = self.configure_fixture()
@@ -1380,13 +1382,14 @@ false
             timeout=20,
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("✕ a failed (1)", result.stdout)
+        self.assertIn("✕ a failed (exit 1)", result.stdout)
         self.assertIn("› b  Second", result.stdout)
         self.assertIn("✓ thing is current", result.stdout)
         self.assertLess(
             result.stdout.index("✓ thing is current"),
-            result.stdout.index("✕ host configuration failed (2)"),
+            result.stdout.index("Finished with errors"),
         )
+        self.assertNotIn("Host configuration failed", result.stdout)
         self.assertNotIn("✕ Stopped checking thing", result.stdout)
 
     def test_installer_preview_labels_changes_without_modifying_home(self):
@@ -1455,7 +1458,8 @@ jsh::changed "Ghostty settings"
         self.assertIn("useful-error", result.stdout)
         self.assertIn("Log:", result.stdout)
         self.assertIn("Ghostty settings", result.stdout)
-        self.assertIn("Finished with errors", result.stdout)
+        self.assertIn("Finished with errors  1 changed  1 failed", result.stdout)
+        self.assertIn("Failed\n  ✕ Updating Git (exit 7)", result.stdout)
         self.assertTrue(
             any(
                 b"useful-error" in path.read_bytes()
@@ -1494,7 +1498,7 @@ jsh::changed "Ghostty settings"
                 )
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 name = "core" if script == "packages" else "shell"
-                self.assertIn(f"✕ {name} failed (3)", result.stdout)
+                self.assertIn(f"✕ {name} failed (exit 3)", result.stdout)
                 self.assertIn("Finished with errors", result.stdout)
                 self.assertIn("1 failed", result.stdout)
 
@@ -3507,10 +3511,10 @@ exec "{real_python}" "$@"
                         display = stream.read()
                     self.assertLess(elapsed, 5)
                     if failing:
-                        self.assertIn("✓ started\n✕ daemon-True failed (1)\n", display)
+                        self.assertIn("✓ started\n✕ daemon-True failed (exit 1)\n", display)
                         self.assertNotIn("✕ daemon-True\n", display)
                         self.assertNotIn("✕ Stopped starting vm", display)
-                        self.assertIn("Failed\n  ✕ daemon-True failed (1)", display)
+                        self.assertIn("Failed\n  ✕ daemon-True failed (exit 1)", display)
                     else:
                         self.assertIn("Starting vm...", display)
                         self.assertIn("Ready  Everything is current", display)
@@ -3540,10 +3544,10 @@ exec "{real_python}" "$@"
             timeout=10,
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("✓ x\n✕ failure failed (1)\n", result.stdout)
+        self.assertIn("✓ x\n✕ failure failed (exit 1)\n", result.stdout)
         self.assertNotIn("✕ failure\n", result.stdout)
         self.assertNotIn("✕ Stopped checking links", result.stdout)
-        self.assertIn("Failed\n  ✕ failure failed (1)", result.stdout)
+        self.assertIn("Failed\n  ✕ failure failed (exit 1)", result.stdout)
 
     def test_direct_vscode_failure_marks_group_and_failed_list_in_both_modes(self):
         script = self.home / "vscode.sh"
@@ -3565,10 +3569,10 @@ exec "{real_python}" "$@"
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("✓ x\n✕ vscode failed (1)\n", result.stdout)
+                self.assertIn("✓ x\n✕ vscode failed (exit 1)\n", result.stdout)
                 self.assertNotIn("✕ vscode  Merge VS Code settings", result.stdout)
                 self.assertNotIn("✕ Stopped checking links", result.stdout)
-                self.assertIn("Failed\n  ✕ vscode failed (1)", result.stdout)
+                self.assertIn("Failed\n  ✕ vscode failed (exit 1)", result.stdout)
 
     def test_renderer_task_failure_prints_summary_and_failed_list(self):
         self.tool("task-fail", "printf 'task problem\\n'; exit 7")
@@ -3585,9 +3589,9 @@ exec "{real_python}" "$@"
         )
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")
-        self.assertIn("Finished with errors  Everything is current  1 failed", result.stdout)
-        self.assertIn("Failed\n  ✕ Configuring tool failed (7)", result.stdout)
-        self.assertNotIn("task-failure failed (7)", result.stdout)
+        self.assertIn("Finished with errors  No changes made  1 failed", result.stdout)
+        self.assertIn("Failed\n  ✕ Configuring tool (exit 7)", result.stdout)
+        self.assertNotIn("task-failure failed (exit 7)", result.stdout)
 
     def test_missing_or_stub_python_falls_back_to_plain(self):
         script = self.home / "fallback.sh"
@@ -3755,8 +3759,8 @@ esac""",
             timeout=10,
         )
         self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-        self.assertEqual(failed.stdout.count("Homebrew install: two failed (9)"), 2, failed.stdout)
-        self.assertNotIn("Homebrew install: one two failed", failed.stdout)
+        self.assertEqual(failed.stdout.count("Homebrew install: two (exit 9)"), 2, failed.stdout)
+        self.assertNotIn("Homebrew install: one two (exit", failed.stdout)
         self.assertIn("1 failed", failed.stdout)
 
     def test_brew_restart_notice_only_for_running_app_executables(self):
@@ -4040,7 +4044,7 @@ jsh::task "failing task" progress-fail
                 self.assertIn("safetext", display)
                 self.assertNotIn("\x1b[2J", display)
                 self.assertNotIn("\x1b[36m", display)
-                self.assertIn("✕ failing task failed (7)", display)
+                self.assertIn("✕ failing task (exit 7)", display)
                 lines = display.replace("\r\x1b[K", "").replace("\r", "").split("\n")
                 self.assertIn("    safetext", lines)
                 self.assertIn("      nested", lines)
@@ -4982,7 +4986,7 @@ with output.session():
                 "✓ one link is current",
                 "✕ Stopped checking links",
                 "",
-                "Finished with errors  Everything is current  0m 00s",
+                "Interrupted  No changes made  0m 00s",
             ],
         )
 
@@ -5072,10 +5076,10 @@ with output.session():
             report = Path(directory)
             (report / "notices").write_text("Restart Ghostty\n")
             out = self.render([("end", "6")], "--report", str(report))
-        self.assertIn("Ready  No changes made  0m 06s", out.splitlines())
+        self.assertIn("Finished with notices  No changes made  0m 06s", out.splitlines())
         self.assertNotIn("Everything is current", out)
 
-    def test_notice_wraps_with_hanging_indent_and_keeps_code_whole(self):
+    def test_summary_wraps_with_hanging_indent_and_keeps_code_whole(self):
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("jsh_output", ROOT / "lib/output.py")
@@ -5083,14 +5087,14 @@ with output.session():
         spec.loader.exec_module(module)
         text = "Configuration needs sudo; run `sudo -v` first, then rerun `make configure`"
         self.assertEqual(
-            module.format_notice(text, 40),
+            module.format_entry(text, 40),
             [
                 "  • Configuration needs sudo; run",
                 "    `sudo -v` first, then rerun",
                 "    `make configure`",
             ],
         )
-        colored = module.format_notice("run `sudo -v` now", 0, color=True)
+        colored = module.format_entry("run `sudo -v` now", 0, color=True)
         self.assertEqual(
             colored,
             [
@@ -5098,10 +5102,16 @@ with output.session():
             ],
         )
         common = (ROOT / "scripts/lib/common.sh").read_text()
-        function = re.search(r"^jsh::_notice_lines\(\) \{\n.*?^\}\n", common, re.M | re.S)[0]
+        function = re.search(r"^jsh::_summary_entry\(\) \{\n.*?^\}\n", common, re.M | re.S)[0]
+        failure = "Helium policy requires administrator access"
+        self.assertEqual(
+            module.format_entry(failure, 40, kind="fail"),
+            ["  ✕ Helium policy requires administrator", "    access"],
+        )
         code = (
             f'. "{ROOT}/lib/shell/output.sh"; {function}'
-            f"jsh::_notice_lines {shlex.quote(text)} 36"
+            f"jsh::_summary_entry {shlex.quote(text)} 36 notice; "
+            f"jsh::_summary_entry {shlex.quote(failure)} 36 fail"
         )
         result = subprocess.run(
             ["bash", "-c", code],
@@ -5110,7 +5120,10 @@ with output.session():
             text=True,
             timeout=20,
         )
-        self.assertEqual(result.stdout.splitlines(), module.format_notice(text, 40))
+        self.assertEqual(
+            result.stdout.splitlines(),
+            module.format_entry(text, 40) + module.format_entry(failure, 40, kind="fail"),
+        )
 
     def test_renderer_sanitizes_all_terminal_event_text(self):
         display = self.render_terminal(
@@ -5186,7 +5199,7 @@ with output.session():
         self.assertEqual(
             [line for line in lines if line],
             [
-                "✕ build failed (7)",
+                "✕ build (exit 7)",
                 "    three",
                 "    four",
                 "    red",
@@ -5218,7 +5231,7 @@ with output.session():
         self.assertEqual(
             [line for line in lines if line],
             [
-                "✕ build failed (1)",
+                "✕ build (exit 1)",
                 "    x No solution",
                 "    > Because",
                 "        wrapped",
@@ -5294,6 +5307,13 @@ with output.session():
         spec = importlib.util.spec_from_file_location("jsh_output", ROOT / "lib/output.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        notice = "Run `sudo -v` and then `jsh update`"
+        for shell in SHELLS:
+            result = self.run_output_shell(
+                shell, 'unset NO_COLOR; . "$JSH_ROOT/lib/shell/output.sh"; jsh::notice "$1"',
+                notice, TERM="xterm", JSH_COLOR="always", JSH_OUTPUT="plain",
+            )
+            self.assertEqual(result.stdout.decode(), module.format_item("notice", notice, color=True)[0] + "\n")
         cases = [
             (kind, f"{kind} text", "")
             for kind in ("ok", "drift", "fail", "info", "notice", "output")
@@ -6367,7 +6387,7 @@ print(json.dumps(problems))
         self.assertNotEqual(result.returncode, 0)
         kinds = [event[1] for event in events if event[0] == "item"]
         self.assertIn("fail", kinds, events)
-        self.assertIn(["item", "notice", "run `sudo -v` first, then rerun"], events)
+        self.assertIn(["item", "notice", "Run `sudo -v` in this terminal, then retry the command"], events)
 
     def test_callback_passes_helper_events_through(self):
         role = r"""- name: helper ran
@@ -6382,6 +6402,23 @@ print(json.dumps(problems))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         items = [event for event in events if event[0] == "item"]
         self.assertEqual(items, [["item", "added", "x installed", ""]])
+
+    def test_callback_does_not_count_a_helper_failure_twice(self):
+        role = """- name: example helper
+  ansible.builtin.shell: |
+    . "$JSH_ROOT/scripts/lib/common.sh"
+    jsh::task "Installing example" /usr/bin/false
+  args:
+    executable: /bin/bash
+"""
+        result, events = self.run_play(
+            "    - name: macos\n      ansible.builtin.include_role: {name: macos}\n",
+            roles={"macos": role},
+            JSH_REPORT=str(self.home),
+        )
+        self.assertNotEqual(result.returncode, 0, events)
+        self.assertIn(["taskend", "1"], [event[:2] for event in events])
+        self.assertEqual((self.home / "failures").read_text(), "Installing example (exit 1)\n")
 
     def test_callback_closes_helper_step_before_later_tasks(self):
         role = r"""- name: helper ran
@@ -6899,7 +6936,7 @@ print(json.dumps(problems))
             "desktop", {"jsh_wallpaper": str(missing)}, tasks_from="wallpaper/main.yml"
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(["item", "fail", f"JSH_WALLPAPER is not a file: {missing} failed"], events)
+        self.assertIn(["item", "fail", f"JSH_WALLPAPER is not a file: {missing}"], events)
 
     def browser_play(self, area, variables, **environment):
         variables = {
@@ -8272,6 +8309,7 @@ esac""",
         roles = self.home / "site-roles"
         for name, tasks in {
             "macos": "- name: group A breaks\n  ansible.builtin.fail: {msg: expected failure}\n",
+            "packages": "[]\n",
             "desktop": "- name: ok\n  ansible.builtin.debug: {msg: group B still runs}\n",
         }.items():
             target = roles / name / "tasks"
@@ -8297,9 +8335,10 @@ esac""",
         self.assertIn(["group", "desktop", self.purpose("desktop")], events)
         self.assertIn(["item", "ok", "group B still runs"], events)
         b_item = events.index(["item", "ok", "group B still runs"])
-        final_failure = events.index(["item", "fail", "Host configuration roles succeeded failed"])
+        recap = events.index(["item", "info", "Failed roles: macos"])
         self.assertEqual(events[b_item + 1], ["stepclose"])
-        self.assertGreater(final_failure, b_item + 1)
+        self.assertGreater(recap, b_item + 1)
+        self.assertEqual([e[2] for e in events if e[:2] == ["item", "fail"]], ["expected failure"])
         self.assertIn("macos", result.stdout + result.stderr)
 
     def test_browser_policy_tasks_probe_without_sudo_then_write_when_needed(self):
@@ -8454,7 +8493,7 @@ esac""",
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.home / "launched").exists(), events)
         self.assertIn(["item", "info", "Reopening Helium"], events)
-        self.assertIn(["item", "fail", "Helium settings fail failed"], events)
+        self.assertIn(["item", "fail", "Task “Helium settings fail” failed (exit 1)"], events)
 
     def test_display_toggle_is_standalone_and_uses_fast_wallpaper_helper(self):
         toggle = ROOT / "ansible/roles/desktop/files/display/toggle.sh"

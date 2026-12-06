@@ -98,7 +98,7 @@ case ${JSH_PLATFORM} in
   rhel) jsh::info "Detected RHEL-family Linux" ;;
   *) jsh::info "Detected Linux" ;;
 esac
-[[ -z ${JSH_DESKTOP} ]] || jsh::info "Detected desktop: ${JSH_DESKTOP}"
+[[ -z ${JSH_DESKTOP} || ${JSH_DESKTOP} == darwin ]] || jsh::info "Detected desktop: ${JSH_DESKTOP}"
 
 # Make the checkout available at the standard path, unless it already lives there.
 if [[ ! ${HOME}/.jsh -ef ${JSH_ROOT} ]]; then
@@ -108,7 +108,6 @@ fi
 # Base prerequisites come first so every script has jq, curl, and a supported shell.
 if jsh::packages core; then :; else
   status=$?
-  jsh::fail "core failed (${status})"
   jsh::session_close "${status}"
   exit "${status}"
 fi
@@ -116,11 +115,8 @@ jsh::event end "$((SECONDS - JSH_SESSION_START))" 0
 jsh::session_open || :
 
 jsh::group shell "Shell plugins and runtime"
-shell_status=0
-bash "${JSH_ROOT}/scripts/shell.sh" || shell_status=$?
-jsh::event stepclose
-if ((shell_status != 0)); then
-  jsh::fail "shell failed (${shell_status})"
+if jsh::run_phase shell bash "${JSH_ROOT}/scripts/shell.sh"; then :; else
+  shell_status=$?
   jsh::session_close "${shell_status}"
   exit "${shell_status}"
 fi

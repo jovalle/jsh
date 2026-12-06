@@ -26,7 +26,7 @@ for argument in "$@"; do
     --dry-run) export JSH_DRY_RUN=1 ;;
     --update) export JSH_UPDATE=1 ;;
     -*)
-      printf 'jsh: unknown option or role: %s\n' "${argument}" >&2
+      printf '✕ jsh: unknown option or role: %s\n' "${argument}" >&2
       exit 2
       ;;
     *) roles+=("${argument}") ;;
@@ -57,8 +57,8 @@ if ((help)); then
 fi
 for role in ${roles[@]+"${roles[@]}"}; do
   jsh::is_role "${role}" || {
-    printf 'jsh: unknown option or role: %s\n' "${role}" >&2
-    printf 'jsh: rerun with names from make list roles\n' >&2
+    printf '✕ jsh: unknown option or role: %s\n' "${role}" >&2
+    printf '    Run make list roles to see the available roles.\n' >&2
     exit 2
   }
 done
@@ -109,23 +109,12 @@ if ((skip_workstation)); then
   jsh::skipped "other setup roles: needs admin rights"
 fi
 if [[ ${JSH_UPDATE:-0} == 1 ]]; then
-  jsh::group maintenance
-  group_status=0
-  JSH_BREW_DEFER=0 jsh::packages maintenance || group_status=$?
-  if ((group_status != 0)); then
-    jsh::fail "maintenance failed (${group_status})"
-    status=1
-  fi
+  jsh::group maintenance "Software updates"
+  JSH_BREW_DEFER=0 jsh::packages maintenance || status=1
 fi
 # Every selected setup role runs in one playbook; the callback owns headers and platform skips.
 if ((${#roles[@]})); then
-  group_status=0
-  jsh::playbook "${roles[@]}" || group_status=$?
-  jsh::event stepclose
-  if ((group_status != 0)); then
-    jsh::fail "host configuration failed (${group_status})"
-    status=1
-  fi
+  jsh::run_phase "Host configuration" jsh::playbook "${roles[@]}" || status=1
 fi
 unset JSH_BREW_DEFER
 jsh::session_close "${status}"

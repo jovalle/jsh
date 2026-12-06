@@ -82,7 +82,20 @@ Checking macOS settings...
 ✓ ShowHardDrivesOnDesktop is false
 ```
 
-The closing summary lists notices under `Action needed` as yellow `•` bullets. A run with no changes reports `Everything is current`, or `No changes made` when notices are pending. On a terminal, long notices wrap at the window width with a four-space hanging indent. Write commands in a notice between backticks: wrapping never splits a code span, and with color it is shown in cyan without the backticks.
+The closing summary counts each failed operation once. A failed command shows its label and exit code, with its diagnostic tail and log path in the running output. An explicit Ansible failure uses the first line of its message as the failure and indents any remaining lines. The playbook lists failed roles as context. Recovery commands go under `Action needed`.
+
+```text
+Finished with errors  1 changed  1 failed  0m 42s
+
+Failed
+  ✕ Homebrew upgrade for zoom (exit 1)
+
+Action needed
+  • Retry with `brew upgrade --cask zoom`
+  • Helium policy needs administrator access. Run `sudo -v` and then `make configure patches`
+```
+
+A run with notices and no failures ends with `Finished with notices`. An interrupt ends with `Interrupted` and preserves any changes already counted. A run with no changes reports `Everything is current` only when it succeeded without pending notices. Otherwise it reports `No changes made`. On a terminal, failures and notices wrap at the window width with a four-space hanging indent. Write commands in a notice between backticks. Wrapping keeps each command together, and color output shows it in cyan without the backticks.
 
 ```text
 Action needed

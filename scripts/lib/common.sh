@@ -136,7 +136,7 @@ jsh::task_text() {
 # Run a command with its output in a log. Failures retain and display the sanitized tail.
 JSH_TASK_LOG=${JSH_TMP}/task.log
 jsh::task() {
-  local record_failure=1 label status=0 pid saved='' line
+  local record_failure=1 label status=0 pid saved='' line failure
   if [[ ${1:-} == --retryable ]]; then
     record_failure=0
     shift
@@ -155,6 +155,7 @@ jsh::task() {
   wait "${pid}" || status=$?
   JSH_TASK_PID=
   if ((status && record_failure)); then
+    failure="${label} (exit ${status})"
     saved=${XDG_STATE_HOME:-${HOME}/.local/state}/jsh/logs
     mkdir -p -- "${saved}"
     saved=$(mktemp "${saved}/$(date +%Y%m%d-%H%M%S)-$$.XXXXXXXX")
@@ -167,9 +168,9 @@ jsh::task() {
       jsh::event taskend "${status}" "${saved}"
     fi
   elif ((status && record_failure)); then
-    jsh::plain item fail "${label} failed (${status})"
+    jsh::plain item fail "${failure}"
     local lines=() indent=-1 lead
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n ${line} ]]; do
       [[ -n ${line// /} ]] || continue
       lead=${line%%[! ]*}
       ((indent >= 0 && ${#lead} >= indent)) || indent=${#lead}
@@ -178,10 +179,11 @@ jsh::task() {
     for line in ${lines[@]+"${lines[@]}"}; do
       jsh::plain item output "${line:indent}"
     done
-    jsh::plain item output "Log: ${saved}"
+    jsh::_display_path "${saved}"
+    jsh::plain item output "Log: ${_jsh_display}"
   fi
   if ((status && record_failure)) && [[ -d ${JSH_REPORT:-} ]]; then
-    jsh::_wire_field "${label} failed (${status})"
+    jsh::_wire_field "${failure}"
     printf "%s\n" "${_jsh_field}" >>"${JSH_REPORT}/failures"
   fi
   return "${status}"
@@ -425,14 +427,26 @@ jsh::is_role() {
   names=$(jsh::roles) || return
   [[ $'\n'${names}$'\n' == *$'\n'"$1"$'\n'* ]]
 }
+jsh::user_role() {
+  [[ $'\n'${_JSH_ROLES_USER} == *$'\n'"$1"$'\n'* ]]
+}
+
+# A child can report several specific failures. Only supply a fallback for a silent exit.
+jsh::run_phase() {
+  local label=$1 status=0 start
+  shift
+  jsh::_report_count "${JSH_REPORT:-}/failures"
+  start=${_jsh_count}
+  "$@" || status=$?
+  jsh::event stepclose
+  if ((status)); then jsh::_fail_if_silent "${label}" "${status}" "${start}"; fi
+  return "${status}"
+}
 
 # Bootstrap packages and global package-manager maintenance remain in Bash.
 jsh::packages() {
-  local status=0
   jsh::status "Starting package checks for $1"
-  bash "${JSH_ROOT}/scripts/packages.sh" "$@" || status=$?
-  jsh::event stepclose
-  return "${status}"
+  jsh::run_phase "$1" bash "${JSH_ROOT}/scripts/packages.sh" "$@"
 }
 
 # Setup groups run as roles of ansible/site.yml, which tags each role with its group name.
@@ -514,9 +528,12 @@ jsh::summary() {
       [[ -z ${event} ]] || failed=$((failed + 1))
     done <"${JSH_REPORT}/failures"
   fi
-  if ((failed)) || [[ ${status} != 0 ]]; then
+  if [[ ${status} == 130 || ${status} == 143 ]]; then
+    label=$(jsh::paint 1 '1;33' "Interrupted")
+  elif ((failed)) || [[ ${status} != 0 ]]; then
     label=$(jsh::paint 1 '1;31' "Finished with errors")
   elif [[ ${JSH_DRY_RUN} == 1 ]]; then label="Preview complete"
+  elif [[ -s ${JSH_REPORT:-}/notices ]]; then label=$(jsh::paint 1 '1;33' "Finished with notices")
   else label=$(jsh::paint 1 '1;32' Ready); fi
   printf "\n%s" "${label}"
   if [[ ${JSH_DRY_RUN} == 1 ]]; then
@@ -529,7 +546,7 @@ jsh::summary() {
     ((added == 0)) || printf "  %s added" "${added}"
     ((changed == 0)) || printf "  %s changed" "${changed}"
     ((removed == 0)) || printf "  %s removed" "${removed}"
-  elif [[ -s ${JSH_REPORT:-}/notices ]]; then
+  elif ((failed)) || [[ ${status} != 0 || -s ${JSH_REPORT:-}/notices ]]; then
     printf "  No changes made"
   else
     printf "  Everything is current"
@@ -537,28 +554,32 @@ jsh::summary() {
   ((failed == 0)) || printf "  %s failed" "${failed}"
   printf "  %sm %02ds\n" "$((elapsed / 60))" "$((elapsed % 60))"
   [[ ${JSH_DRY_RUN} != 1 ]] || printf "No settings changed\n"
+  local width=0
+  if [[ -t 1 && (${failed} != 0 || -s ${JSH_REPORT:-}/notices) ]]; then
+    width=$(($(tput cols 2>/dev/null || echo 80) - 4))
+    ((width >= 20)) || width=20
+  fi
   if ((failed)); then
     printf "\n%s\n" "$(jsh::paint 1 '1;31' Failed)"
     while IFS= read -r event; do
-      [[ -z ${event} ]] || printf "  ✕ %s\n" "${event}"
+      [[ -z ${event} ]] || jsh::_summary_entry "${event}" "${width}" fail
     done <"${JSH_REPORT}/failures"
   fi
   if [[ -s ${JSH_REPORT:-}/notices ]]; then
     printf "\n%s\n" "$(jsh::paint 1 '1;33' 'Action needed')"
-    local width=0
-    [[ ! -t 1 ]] || width=$(($(tput cols 2>/dev/null || echo 80) - 4))
-    ((width <= 0 || width >= 20)) || width=20
     while IFS= read -r event; do
-      [[ -z ${event} ]] || jsh::_notice_lines "${event}" "${width}"
+      [[ -z ${event} ]] || jsh::_summary_entry "${event}" "${width}" notice
     done <"${JSH_REPORT}/notices"
   fi
 }
 
-# Usage: jsh::_notice_lines TEXT WIDTH. Prints a bullet with a hanging indent, wrapping at
+# Usage: jsh::_summary_entry TEXT WIDTH KIND. Prints a bullet with a hanging indent, wrapping at
 # WIDTH (0 disables wrapping) without splitting `code` spans, which are shown in cyan.
-jsh::_notice_lines() {
-  local text=$1 width=$2 line='' token shown size used=0 prefix
+jsh::_summary_entry() {
+  local text width=$2 line='' token shown size used=0 prefix
   local -a tokens=()
+  jsh::_display_path "$(jsh::_plain_field "$1")"
+  text=${_jsh_display}
   while [[ -n ${text} ]]; do
     text=${text#"${text%%[! ]*}"}
     [[ -n ${text} ]] || break
@@ -572,7 +593,11 @@ jsh::_notice_lines() {
       text=${text:${#token}}
     fi
   done
-  prefix="  $(jsh::paint 1 '1;33' '•') "
+  if [[ $3 == fail ]]; then
+    prefix="  $(jsh::paint 1 31 '✕') "
+  else
+    prefix="  $(jsh::paint 1 '1;33' '•') "
+  fi
   for token in "${tokens[@]}"; do
     shown=${token}
     if [[ ${token} == \`?*\` && ${_jsh_color_1:-0} == 1 ]]; then
@@ -604,8 +629,7 @@ jsh::session_close() {
     0 | 130 | 143) ;;
     *)
       if [[ -n ${group} ]]; then
-        jsh::_report_count "${JSH_REPORT}/failures"
-        if ((_jsh_count <= failure_start)); then jsh::fail "${group} failed (${status})"; fi
+        jsh::_fail_if_silent "${group}" "${status}" "${failure_start}"
       fi
       ;;
   esac

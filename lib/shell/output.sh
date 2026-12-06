@@ -79,7 +79,7 @@ jsh::_verb_ing() {
 }
 
 jsh::_plain_item_line() {
-  local fd=$1 kind=$2 text=$3 was=$4 symbol code action fact
+  local fd=$1 kind=$2 text=$3 was=$4 symbol code action fact rest span
   case ${kind} in
     added | changed | removed)
       if [[ ${JSH_DRY_RUN:-0} == 1 ]]; then
@@ -120,6 +120,19 @@ jsh::_plain_item_line() {
       ;;
   esac
   jsh::paint "${fd}" "${code}" "${symbol}"
+  if [[ ${kind} == notice ]] && { [[ ${fd} == 1 && ${_jsh_color_1} == 1 ]] ||
+    [[ ${fd} == 2 && ${_jsh_color_2} == 1 ]]; }; then
+    printf ' '
+    while [[ ${text} == *\`?*\`* ]]; do
+      printf '%s' "${text%%\`*}"
+      rest=${text#*\`}
+      span=${rest%%\`*}
+      jsh::paint "${fd}" 36 "${span}"
+      text=${rest#*\`}
+    done
+    printf '%s\n' "${text}"
+    return
+  fi
   printf ' %s\n' "${text}"
 }
 
@@ -130,6 +143,13 @@ jsh::_report_count() {
   while IFS= read -r line || [[ -n ${line} ]]; do
     _jsh_count=$((_jsh_count + 1))
   done <"${path}"
+}
+
+# Preserve specific errors from this child, even if earlier phases also failed.
+jsh::_fail_if_silent() {
+  local label=$1 code=$2 start=$3
+  jsh::_report_count "${JSH_REPORT:-}/failures"
+  if ((_jsh_count == start)); then jsh::fail "${label} failed (exit ${code})"; fi
 }
 
 jsh::_plain_group_close() {
