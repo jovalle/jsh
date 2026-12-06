@@ -1902,6 +1902,46 @@ esac""",
         self.assertEqual(pushed.returncode, 0, pushed.stderr)
         self.assertIn("refs/heads/main", (self.home / "pushed").read_text())
 
+    def test_global_hooks_keep_planning_files_out_and_allow_cleanup(self):
+        repo = self.home / "repo"
+        repo.mkdir()
+
+        def git(*args, check=True):
+            return subprocess.run(
+                ["git", *args], cwd=repo, env=self.env, check=check,
+                capture_output=True, text=True, timeout=20,
+            )
+
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "anon@example.org")
+        git("config", "user.name", "Anon")
+        old = repo / ".planning/old.md"
+        old.parent.mkdir()
+        old.write_text("existing")
+        git("add", ".")
+        git("commit", "-qm", "test: seed existing notes")
+        git("config", "core.hooksPath", str(ROOT / "lib/git/hooks"))
+
+        for name in (".planning/old.md", "docs/superpowers/plans/a b.md",
+                     "app/.planning/new.md", "app/docs/superpowers/specs/test.md"):
+            with self.subTest(name=name):
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("draft")
+                git("add", name)
+                rejected = git("commit", "-qm", "test: private draft", check=False)
+                self.assertEqual(rejected.returncode, 1, rejected.stderr)
+                self.assertIn("Commit blocked", rejected.stderr)
+                git("restore", "--staged", "--worktree", "--", name)
+
+        git("rm", ".planning/old.md")
+        for name in ("docs/plans/guide.md", "docs/adr/decision.md", "docs/superpowers.md"):
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("published")
+        git("add", "docs")
+        git("commit", "-qm", "docs: replace draft with reader documentation")
+
     def test_global_hooks_run_tracked_hooks_only_after_opt_in(self):
         repo, remote = self.home / "repo", self.home / "remote.git"
         subprocess.run(["git", "init", "-q", "--bare", str(remote)], env=self.env, check=True)

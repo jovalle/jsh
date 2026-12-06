@@ -1,7 +1,17 @@
 #!/bin/sh
-# Global Git hook: reject AI attribution, then run the repository's own hooks of the same name.
+# Apply global checks before handing off to repository hooks.
 
 hook=${0##*/}
+case ${hook} in
+  pre-commit | pre-merge-commit)
+    # Count renames as a deletion and an addition so moving drafts out stays possible.
+    if ! git diff --cached --quiet --no-ext-diff --no-renames --diff-filter=d -- \
+      ':(top,glob)**/docs/superpowers/**' ':(top,glob)**/.planning/**'; then
+      printf '%s\n' 'Commit blocked: keep docs/superpowers/ and .planning/ drafts outside the repository. Deletions are allowed.' >&2
+      exit 1
+    fi
+    ;;
+esac
 if [ "${hook}" = commit-msg ] && grep -iqE '^[[:space:]]*co-authored-by[[:space:]]*:' "$1"; then
   printf '%s\n' 'Commit rejected: remove the Co-authored-by trailer.' >&2
   exit 1
