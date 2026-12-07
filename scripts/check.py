@@ -333,11 +333,12 @@ exit "__DOLLAR__status"
             os.waitpid(pid, 0)
         return output.decode(errors="replace")
 
-    def run_on_terminal(self, code, env):
+    def run_on_terminal(self, code, env, *, interactive=False, expected=0):
         """Run CODE in Bash with stdout and stderr on a pseudo-terminal; return what it drew."""
         master, slave = pty.openpty()
         process = subprocess.Popen(
-            ["bash", "-c", code], env=env, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave
+            ["bash", "-c", code], env=env, stdin=slave if interactive else subprocess.DEVNULL,
+            stdout=slave, stderr=slave,
         )
         os.close(slave)
         output = bytearray()
@@ -350,7 +351,7 @@ exit "__DOLLAR__status"
                 break
             output.extend(chunk)
         os.close(master)
-        self.assertEqual(process.wait(timeout=10), 0, output.decode(errors="replace"))
+        self.assertEqual(process.wait(timeout=10), expected, output.decode(errors="replace"))
         return output.decode()
 
     def list_choices(self, shell, line, **env):
@@ -946,7 +947,7 @@ exit "__DOLLAR__status"
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("› configure  Apps, agents, and system settings", result.stdout)
-        self.assertIn("Skipping other setup roles: needs admin rights", result.stdout)
+        self.assertIn("Skipping system roles that require administrator access", result.stdout)
         self.assertIn("agentics", result.stdout)
         self.assertNotIn("› macos", result.stdout)
 
@@ -963,9 +964,9 @@ exit "__DOLLAR__status"
             timeout=20,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Skipping other setup roles: needs admin rights", result.stdout)
+        self.assertIn("Skipping system roles that require administrator access", result.stdout)
         self.assertIn(
-            "Configuration needs sudo; run `sudo -v` first, then rerun `make configure`",
+            "For system settings, run `sudo -v` and then `make configure`",
             result.stdout,
         )
         self.assertIn("Action needed", result.stdout)
@@ -1027,9 +1028,121 @@ exit "__DOLLAR__status"
         self.assertNotIn("Scope:", result.stdout)
         self.assertLess(result.stdout.index("Update"), result.stdout.index("BREW_UPDATE"))
 
-    def test_update_prints_one_banner(self):
+    def sudo_checkout(self):
+        if os.geteuid() == 0:
+            self.skipTest("The root account never needs sudo")
         checkout = self.configure_fixture()
         shutil.copy2(ROOT / "bin/jsh", checkout / "bin/jsh")
+        self.tool("sudo", r"""
+printf '%s\n' "$*" >> "$HOME/sudo-calls"
+case "$*" in
+  '-n -v') [ -f "$HOME/authorized" ] && [ ! -f "$HOME/expired" ] ;;
+  '-v')
+    [ -t 0 ] && [ -t 2 ] || exit 7
+    echo 'AUTHENTICATE' >&2
+    [ "${DENY:-0}" = 0 ] || exit "$DENY"
+    touch "$HOME/authorized" ;;
+  *) exit 8 ;;
+esac""")
+        self.tool("sleep", r"""
+if [ "$1" = 60 ]; then
+  echo "$PPID" > "$HOME/refresher"
+  exec /bin/sleep 0.1
+fi
+exec /bin/sleep "$@"
+""")
+        return checkout
+
+    def run_sudo_checkout(self, checkout, *arguments, expected=0, **env):
+        command = ["sh", "bin/jsh"] if arguments[0] == "update" else ["bash", "scripts/configure.sh"]
+        code = f"cd {shlex.quote(str(checkout))} && exec {shlex.join(command + list(arguments))}"
+        return self.run_on_terminal(
+            code, self.env | {"JSH_PLATFORM": "darwin", "NO_COLOR": "1"} | env,
+            interactive=True, expected=expected,
+        )
+
+    def test_update_authorizes_once_and_stops_refreshing(self):
+        checkout = self.sudo_checkout()
+        (checkout / "scripts/shell.sh").write_text("sleep 0.4\n")
+        calls = self.home / "sudo-calls"
+        for status in (0, 7):
+            result = self.run_sudo_checkout(checkout, "update", "agentics", expected=status)
+            self.assertEqual(result.count("AUTHENTICATE"), int(status == 0), result)
+            self.assertIn("✓ Administrator access granted", result)
+            self.assertLess(result.index("Administrator access granted"), result.index("› core"))
+            log = calls.read_text().splitlines()
+            self.assertGreaterEqual(log.count("-n -v"), 2)
+            self.assertEqual(log.count("-v"), int(status == 0))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((self.home / "refresher").read_text()), 0)
+            calls.write_text("")
+            (checkout / "scripts/shell.sh").write_text("sleep 0.4\nexit 7\n")
+
+    def test_update_never_prompts_for_read_only_or_unprivileged_commands(self):
+        checkout = self.sudo_checkout()
+        (self.home / "authorized").touch()
+        for args in (("agentics",), ("linux",), ("update", "--help"), ("update", "--list"),
+                     ("update", "--dry-run", "apps"), ("update", "--no-sudo", "apps", "agentics")):
+            with self.subTest(args=args):
+                result = self.run_sudo_checkout(checkout, *args)
+                self.assertFalse((self.home / "sudo-calls").exists(), result)
+                if "--no-sudo" in args:
+                    self.assertIn("Skipping apps without administrator access", result)
+                    self.assertIn("› agentics", result)
+                    self.assertNotIn("› apps", result)
+        self.run_sudo_checkout(checkout, "update", "invalid", expected=2)
+        self.run_sudo_checkout(checkout, "update", "patches", CI="true")
+        self.assertFalse((self.home / "sudo-calls").exists())
+        result = subprocess.run(
+            ["sh", "bin/jsh", "update", "patches"], cwd=checkout,
+            env=self.env | {"JSH_PLATFORM": "darwin"}, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.home / "sudo-calls").exists())
+
+    def test_update_stops_sudo_refresh_on_interruption_or_expiry(self):
+        checkout = self.sudo_checkout()
+        packages = checkout / "scripts/packages.sh"
+        packages.write_text('sleep 0.4\nkill -TERM "$PPID"\n')
+        result = self.run_sudo_checkout(checkout, "--update", "apps", expected=143)
+        self.assertIn("Interrupted", result)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.home / "refresher").read_text()), 0)
+
+        packages.write_text('touch "$HOME/expired"\nsleep 0.5\n')
+        calls = self.home / "sudo-calls"
+        calls.write_text("")
+        result = self.run_sudo_checkout(checkout, "--update", "apps")
+        self.assertNotIn("AUTHENTICATE", result)
+        self.assertEqual(calls.read_text().splitlines(), ["-n -v", "-n -v"])
+
+    def test_update_denied_sudo_and_cancelled_prompt(self):
+        checkout = self.sudo_checkout()
+        result = self.run_sudo_checkout(checkout, "update", "apps", "agentics", DENY="1")
+        self.assertIn("Administrator access unavailable", result)
+        self.assertIn("› agentics", result)
+        self.assertNotIn("› apps", result)
+        self.assertNotIn("Administrator access granted", result)
+        self.assertFalse((self.home / "refresher").exists())
+        result = self.run_sudo_checkout(checkout, "update", "apps", DENY="130", expected=130)
+        self.assertIn("Interrupted", result)
+        self.assertNotIn("› core", result)
+        self.assertFalse((self.home / "refresher").exists())
+        result = self.run_sudo_checkout(checkout, "patches")
+        self.assertEqual(result.count("AUTHENTICATE"), 1)
+        self.assertIn("› patches", result)
+
+    def test_update_shares_one_banner_report_and_summary(self):
+        checkout = self.configure_fixture()
+        shutil.copy2(ROOT / "bin/jsh", checkout / "bin/jsh")
+        (checkout / "scripts/shell.sh").write_text(
+            '. "$JSH_ROOT/scripts/lib/common.sh"\njsh::changed "Shell plugins updated"\n'
+            'jsh::notice "Restart your shell"\n'
+        )
+        (checkout / "scripts/apps.sh").write_text(
+            '. "$JSH_ROOT/scripts/lib/common.sh"\njsh::changed "Settings applied"\n'
+        )
         result = subprocess.run(
             ["sh", str(checkout / "bin/jsh"), "update", "apps"],
             env=self.env | {"JSH_PLATFORM": "debian"}, cwd=self.home,
@@ -1038,6 +1151,53 @@ exit "__DOLLAR__status"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count("=   :-=-:"), 1, result.stdout)
         self.assertIn("› apps", result.stdout)
+        self.assertEqual(result.stdout.count("Finished with notices"), 1)
+        self.assertIn("1 added  2 changed", result.stdout)
+        self.assertEqual(result.stdout.count("Action needed"), 1)
+        self.assertIn("  • Restart your shell", result.stdout)
+        self.assertNotIn("Ready", result.stdout)
+        self.assertNotIn("make configure", result.stdout)
+        self.assertNotIn("jsh reload", result.stdout)
+
+    def test_update_validates_arguments_and_previews_before_writing(self):
+        checkout = self.configure_fixture()
+        shutil.copy2(ROOT / "bin/jsh", checkout / "bin/jsh")
+        (checkout / "dotfiles/.example").write_text("test")
+        (checkout / "scripts/packages.sh").write_text(
+            'echo "$1:$JSH_DRY_RUN:$JSH_BREW_DEFER" >> "$HOME/calls"\n'
+        )
+        for arg, status in (("--help", 0), ("--list", 0), ("missing", 2), ("--dry-run", 0)):
+            result = subprocess.run(
+                ["sh", str(checkout / "bin/jsh"), "update", arg, "apps"],
+                env=self.env | {"JSH_PLATFORM": "darwin"},
+                cwd=self.home, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+            self.assertFalse((self.home / ".example").is_symlink())
+            self.assertFalse((self.home / ".local/bin/jsh").is_symlink())
+            if arg == "--dry-run":
+                self.assertEqual((self.home / "calls").read_text(), "core:1:1\nmaintenance:1:0\n")
+                self.assertEqual(result.stdout.count("Preview complete"), 1)
+                self.assertIn("! ~/.example is missing  would add", result.stdout)
+            else:
+                self.assertFalse((self.home / "calls").exists())
+                self.assertNotIn("› core", result.stdout)
+
+    def test_update_stops_after_bootstrap_failure(self):
+        checkout = self.configure_fixture()
+        shutil.copy2(ROOT / "bin/jsh", checkout / "bin/jsh")
+        (checkout / "scripts/shell.sh").write_text(
+            '. "$JSH_ROOT/scripts/lib/common.sh"\njsh::fail "Plugin unavailable"\nexit 7\n'
+        )
+        result = subprocess.run(
+            ["sh", str(checkout / "bin/jsh"), "update", "apps"],
+            env=self.env, cwd=self.home, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertNotIn("› maintenance", result.stdout)
+        self.assertEqual(result.stdout.count("Finished with errors"), 1)
+        self.assertIn("1 failed", result.stdout)
+        self.assertIn("Failed\n  ✕ Plugin unavailable", result.stdout)
 
     def test_installer_shows_components_when_current(self):
         checkout = self.installer_scope_fixture()
@@ -2711,7 +2871,7 @@ raise SystemExit(status)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(
             result.stderr,
-            "✕ jsh: expected shell options; use install.sh for setup\n",
+            "✕ Unknown jsh command “setup”. Run jsh --help for usage.\n",
         )
 
     def test_proxy_configuration_heading_is_context(self):

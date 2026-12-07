@@ -3,7 +3,9 @@
 
 set -euo pipefail
 
-export JSH_SESSION_START=$SECONDS
+if [[ ${JSH_INSTALL_CHILD:-0} != 1 ]]; then
+  export JSH_SESSION_START=$SECONDS JSH_OUTPUT=plain
+fi
 
 jsh::usage() {
   printf '%s\n' 'Usage: ./install.sh [--dry-run] [--update]' \
@@ -68,27 +70,22 @@ unset source_path
 
 # common.sh parses the arguments it sees; install.sh has already read its own.
 set --
-export JSH_OUTPUT=plain
 # shellcheck source=scripts/lib/common.sh
 . "${JSH_ROOT}/scripts/lib/common.sh"
 if ((help)); then
   jsh::usage
   exit 0
 fi
-export JSH_PACKAGE_STATE=${JSH_TMP}/packages
-
-export JSH_REPORT=${JSH_TMP}/report
-mkdir -p "${JSH_REPORT}"
-: >"${JSH_REPORT}/events"
-: >"${JSH_REPORT}/failures"
-: >"${JSH_REPORT}/notices"
-_JSH_SESSION_OWNER=plain
-
-action=Install
-[[ ${JSH_UPDATE:-0} != 1 ]] || action=Update
-[[ ${JSH_DRY_RUN} != 1 ]] || action=Preview
-jsh_banner "${action}"
-printf "\n"
+if [[ ${JSH_INSTALL_CHILD:-0} != 1 ]]; then
+  export JSH_PACKAGE_STATE=${JSH_TMP}/packages
+  export JSH_REPORT=${JSH_TMP}/report
+  mkdir -p "${JSH_REPORT}"
+  _JSH_SESSION_OWNER=plain
+  action=Install
+  [[ ${JSH_UPDATE:-0} != 1 ]] || action=Update
+  [[ ${JSH_DRY_RUN} != 1 ]] || action=Preview
+  jsh_banner "${action}"
+fi
 
 jsh::group core "Bootstrap packages and the checkout link"
 jsh::step detect platform
@@ -111,8 +108,9 @@ if jsh::packages core; then :; else
   jsh::session_close "${status}"
   exit "${status}"
 fi
-jsh::event end "$((SECONDS - JSH_SESSION_START))" 0
-jsh::session_open || :
+if [[ ${JSH_INSTALL_CHILD:-0} != 1 ]]; then
+  jsh::session_open || :
+fi
 
 jsh::group shell "Shell plugins and runtime"
 if jsh::run_phase shell bash "${JSH_ROOT}/scripts/shell.sh"; then :; else
@@ -145,6 +143,7 @@ for source in "${JSH_ROOT}"/bin/*; do
   fi
 done
 
+[[ ${JSH_INSTALL_CHILD:-0} != 1 ]] || exit 0
 jsh::info 'Run "make configure" to set up apps, agents, and system settings'
 
 jsh::session_close 0
