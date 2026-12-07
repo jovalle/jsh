@@ -3965,7 +3965,15 @@ EOF""",
             "brew-single",
             r"""cat <<'EOF'
 ==> Caveats
-foo needs a restart.
+foo requires a kernel extension to work.
+If the installation fails, retry after you enable it in:
+  System Settings → Privacy & Security
+
+For more information, refer to vendor documentation or this Apple Technical Note:
+  https://developer.apple.com/library/content/technotes/tn2459/_index.html
+
+Installing foo means you have AGREED to the license at:
+  https://example.com/terms
 ==> Moving App 'Foo.app' to '/Applications/Foo.app'
 EOF""",
         )
@@ -3984,12 +3992,17 @@ EOF""",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
-        self.assertEqual(
-            result.stdout.count("tool: Run tool init before first use."), 2, result.stdout
-        )
-        self.assertEqual(result.stdout.count("foo: foo needs a restart."), 2, result.stdout)
-        self.assertIn("! tool: Run tool init before first use.", result.stdout)
-        self.assertIn("! foo: foo needs a restart.", result.stdout)
+        notices = [
+            "Run tool init before first use.",
+            "foo requires a kernel extension to work. If the installation fails, retry after "
+            "you enable it in: `System Settings → Privacy & Security`",
+            "foo: For more information, refer to vendor documentation or this Apple Technical "
+            "Note: `https://developer.apple.com/library/content/technotes/tn2459/_index.html`",
+            "Installing foo means you have AGREED to the license at: `https://example.com/terms`",
+        ]
+        for notice in notices:
+            self.assertIn(f"! {notice}\n", result.stdout)
+            self.assertEqual(result.stdout.count(notice), 2, result.stdout)
         self.assertNotIn("site-functions", result.stdout)
         self.assertNotIn("bash_completion.d", result.stdout)
         self.assertIn("Action needed", result.stdout)
