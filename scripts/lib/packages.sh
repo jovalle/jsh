@@ -244,6 +244,10 @@ jsh::brew() {
 jsh::mas() {
   local listing id name status=0
   [[ ${JSH_UPDATE:-0} == 1 && ${JSH_PLATFORM} == darwin ]] || return 0
+  if [[ ${JSH_NO_SUDO:-0} == 1 ]]; then
+    jsh::skipped "App Store updates without administrator access"
+    return 0
+  fi
   jsh::internet "App Store apps" || return 0
   jsh::step check "App Store apps"
   if ! command -v mas >/dev/null 2>&1; then
@@ -254,7 +258,7 @@ jsh::mas() {
   listing=$(mas outdated --json | jq -r "[.adamID, .name] | @tsv") || return
   [[ -n ${listing} ]] || return 0
   if [[ ${JSH_DRY_RUN} != 1 ]] && ! jsh::admin; then
-    jsh::notice "App Store updates need sudo; run \`sudo -v\` first, then rerun"
+    jsh::notice 'For App Store updates, run `sudo -v` and then `jsh update`'
     return 0
   fi
   while IFS=$'\t' read -r id name; do
@@ -272,6 +276,10 @@ jsh::native() {
   local manager=$1 name listing="" installed="" installed_rows="" item state root=1 status=0 is_outdated
   local -a missing=() upgrades=()
   shift
+  if [[ ${JSH_NO_SUDO:-0} == 1 ]]; then
+    jsh::skipped "${manager} packages without administrator access"
+    return 0
+  fi
   jsh::step check "${manager} packages"
   if [[ ${manager} == apt ]]; then
     installed_rows=$(dpkg-query -W '-f=${binary:Package}\t${db:Status-Status}\n' 2>/dev/null || true)
@@ -290,7 +298,7 @@ jsh::native() {
           jsh::drift "${name} is not installed"
         fi
       done
-      jsh::notice "${manager} updates need sudo; run \`sudo -v\` first, then rerun"
+      jsh::notice "For ${manager} updates, run \`sudo -v\` and then \`jsh update\`"
       return 0
     fi
     root=0

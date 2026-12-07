@@ -6,7 +6,7 @@ jsh output says what it is doing, what it found, and what it changed in one cons
 
 ## Scope
 
-This contract covers `install.sh`, setup scripts, jsh-owned Bash commands, and human-readable output from jsh-owned Python commands. It requires Python 3.9 or newer with only the standard library. Bootstrap and remote use must still work with no Python through the Bash fallback. Setup never reads input or prompts, and privileged work remains in `jsh::root` with `sudo -n`.
+This contract covers `install.sh`, setup scripts, jsh-owned Bash commands, and human-readable output from jsh-owned Python commands. It requires Python 3.9 or newer with only the standard library. Bootstrap and remote use must still work with no Python through the Bash fallback. Privileged Bash tasks use `jsh::root` with `sudo -n`.
 
 It excludes `bin/git`, `lib/git/`, `bin/kubecolor`, `bin/kubectx`, `bin/kubens`, `bin/colours`, prompt and completion rendering, and genmon output from `bin/cafe` and `ansible/roles/desktop/files/audio/mic-check`.
 
@@ -99,8 +99,8 @@ A run with notices and no failures ends with `Finished with notices`. An interru
 
 ```text
 Action needed
-  • Configuration needs sudo; run `sudo -v`
-    first, then rerun `make configure`
+  • For system settings, run `sudo -v`
+    and then `make configure`
 ```
 
 ## APIs
@@ -135,7 +135,11 @@ Events are `group NAME PURPOSE`, `step VERB OBJECT`, `stepclose`, `progress TEXT
 
 ## Sessions
 
-Only the outermost jsh process opens and ends a session: `install.sh`, a directly run setup script, or a command that owns a complete run. Children reuse it. When a directly run script owns the session and exits with a nonzero status other than 130 or 143, it emits `✕ NAME failed (STATUS)` before ending the session only if its group has not already recorded a failure. Interrupt statuses retain the stopped-step behavior instead. Installer groups report their own failures and do not receive this owner-level item. Commands that prompt or execute an interactive program never open a session; an existing session closes before an interactive handoff.
+After validation, an interactive update or configuration that includes system roles can request administrator access before opening the renderer. Native `sudo -v` owns the terminal prompt. No prompt or password passes through the event stream or task logs. The parent refreshes authorization with `sudo -n -v` every minute until it exits or a refresh fails. Setup closes standard input after this step. Previews, unattended runs, and `--no-sudo` never prompt.
+
+For `jsh update`, `scripts/configure.sh` validates roles and options before it starts the installer. The installer shares the parent's preview mode, report, and renderer. Shell setup and configuration produce one banner, one elapsed time, and one summary. Homebrew updates run once during maintenance.
+
+Only the outermost jsh process opens and ends a session. Children reuse it. A directly run script that exits with a nonzero status other than 130 or 143 emits `✕ NAME failed (exit STATUS)` only if it recorded no specific failure. Interrupts retain the stopped-step behavior. The installer and configuration scripts check each phase separately, so an earlier failure cannot hide a later silent exit. Commands that prompt or execute an interactive program never open a session. An existing session closes before an interactive handoff.
 
 ## Files and owners
 

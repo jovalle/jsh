@@ -83,7 +83,9 @@ synced VS Code `prompts` folder so Copilot CLI sessions find them.
 - Output follows `lib/output.md`: items stream as facts, the active step is a transient
   bottom line, and groups close with ✓/✕/–.
 - `bin/` commands load `lib/shell/output.sh`, never `scripts/lib/`.
-- Privileged work uses `jsh::root` (`sudo -n`). Never prompt for input or a password.
+- Privileged work uses `jsh::root` (`sudo -n`). Only the interactive parent for `jsh update`
+  or privileged configuration may invoke `sudo -v` before opening the renderer. Refresh only
+  with `sudo -n -v` during that run. Helpers and unattended runs never prompt.
 - Runtime is Bash; Python (standard library only) is limited to `bin/`, `lib/git/`,
   `lib/output.py`, and `ansible/plugins/` (which may also use Ansible's own APIs), plus
   `scripts/lists.py`, which uses PyYAML from `local/ansible/venv/`. Shell is 2-space indented; see `.editorconfig`.

@@ -81,13 +81,43 @@ jsh::run() {
   fi
 }
 jsh::root() {
+  [[ ${JSH_NO_SUDO:-0} != 1 ]] || return 1
   if [[ ${JSH_DRY_RUN} == 1 || ${EUID} == 0 ]]; then
     jsh::run "$@"
   else
     jsh::run sudo -n -- "$@"
   fi
 }
-jsh::admin() { [[ ${EUID} == 0 ]] || sudo -n true >/dev/null 2>&1; }
+jsh::admin() {
+  [[ ${JSH_NO_SUDO:-0} != 1 ]] || return 1
+  [[ ${EUID} == 0 ]] || sudo -n true >/dev/null 2>&1
+}
+
+# Called only by the interactive parent, before redirecting input or starting the renderer.
+_jsh_sudo_pid=
+jsh::authorize() {
+  command -v sudo >/dev/null 2>&1 || return 1
+  if ! sudo -n -v >/dev/null 2>&1; then
+    jsh::info "Administrator access is needed for system changes."
+    sudo -v || return
+  fi
+  # Keep the terminal's existing timestamp valid only while this process is alive.
+  # Waiting on a background timer lets TERM interrupt the wait immediately.
+  (
+    timer=
+    trap - EXIT
+    trap '[[ -z ${timer} ]] || kill "${timer}" 2>/dev/null || :; exit 0' HUP TERM
+    while :; do
+      sleep 60 &
+      timer=$!
+      wait "${timer}" || exit 0
+      timer=
+      kill -0 "$$" && sudo -n -v || exit 0
+    done
+  ) </dev/null >/dev/null 2>&1 &
+  _jsh_sudo_pid=$!
+}
+
 # Usage: jsh::internet NAME. Fails, reporting NAME as skipped, on mirrors-only hosts.
 jsh::internet() {
   [[ ${JSH_MIRRORS_ONLY:-0} == 1 ]] || return 0
@@ -113,6 +143,10 @@ jsh::detach() {
 # Each setup script owns one scratch directory, removed when it exits.
 jsh::cleanup() {
   local status=$?
+  if [[ -n ${_jsh_sudo_pid} ]]; then
+    kill "${_jsh_sudo_pid}" 2>/dev/null || true
+    wait "${_jsh_sudo_pid}" 2>/dev/null || true
+  fi
   jsh::session_close "${status}"
   if [[ -n ${JSH_TASK_PID:-} ]]; then
     pkill -TERM -P "${JSH_TASK_PID}" 2>/dev/null || true

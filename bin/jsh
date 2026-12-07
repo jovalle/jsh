@@ -15,25 +15,24 @@ export JSH_ROOT JSH_RUNTIME_DIR
 case ${1:-} in
 -h | --help)
 	printf '%s\n' 'Usage: jsh [shell-options]' \
-		'       jsh update [ROLE ...]' \
+		'       jsh update [--dry-run] [--no-sudo] [ROLE ...]' \
+		'' \
 		'Open Zsh, or Bash when Zsh is unavailable.' \
-		'Update runs install.sh --update, then scripts/configure.sh --update without' \
-		'closing open apps, then lists apps to restart.' \
-		'Install with install.sh; configure with make configure (ansible/).'
+		'Update refreshes the shell, packages, and settings while keeping apps open.' \
+		'Roles limit the settings applied. Package updates still cover the system.' \
+		'In a terminal, sudo may prompt once. Use --no-sudo to skip privileged work.'
 	exit 0
 	;;
 update)
 	shift
 	JSH_KEEP_APPS=1
-	export JSH_KEEP_APPS
-	bash "${JSH_ROOT}/install.sh" --update
-	JSH_BANNER_SHOWN=1
-	export JSH_BANNER_SHOWN
+	JSH_BOOTSTRAP=1
+	export JSH_KEEP_APPS JSH_BOOTSTRAP
 	exec bash "${JSH_ROOT}/scripts/configure.sh" --update "$@"
 	;;
 '' | -*) ;;
 *)
-	printf '✕ jsh: expected shell options; use install.sh for setup\n' >&2
+	printf '✕ Unknown jsh command “%s”. Run jsh --help for usage.\n' "$1" >&2
 	exit 2
 	;;
 esac
