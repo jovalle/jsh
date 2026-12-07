@@ -21,33 +21,61 @@ jsh::brew_running() {
 }
 
 # Usage: jsh::brew_caveats NAME... Report caveats from the last task's Homebrew output, one
-# notice per package, skipping the shell-completion and Emacs paths most packages print.
+# notice per paragraph, skipping the shell-completion and Emacs paths most packages print.
+# Indented lines under a lead-in ending in ":" (commands, URLs, settings) become code spans.
 jsh::brew_caveats() {
   local caveat
   while IFS= read -r caveat; do
     [[ -z ${caveat} ]] || jsh::notice "${caveat}"
   done < <(jsh::task_text <"${JSH_TASK_LOG:?}" | awk -v names="$*" '
+    function mentions(text, name, rest, at, before, after) {
+      rest = text
+      while ((at = index(rest, name)) > 0) {
+        before = (at > 1) ? substr(rest, at - 1, 1) : ""
+        after = substr(rest, at + length(name), 1)
+        if (before !~ /[[:alnum:]@._+\/-]/ && after !~ /[[:alnum:]@_+\/-]/) return 1
+        rest = substr(rest, at + 1)
+      }
+      return 0
+    }
+    function flush(line) {
+      line = para
+      para = ""; lead = 0; values = 0
+      if (line == "") return
+      if (!mentions(line, pkg)) line = pkg ": " line
+      if (!(line in seen)) { seen[line] = 1; out[++total] = line }
+    }
     BEGIN {
       count = split(names, list, " ")
       for (i = 1; i <= count; i++) { sub(/.*\//, "", list[i]); known[list[i]] = 1 }
       single = (count == 1) ? list[1] : ""
     }
-    $0 == "==> Caveats" { section = 1; pkg = single; paths = 0; next }
+    $0 == "==> Caveats" { flush(); section = 1; pkg = single; paths = 0; next }
     section && /^(==> |Warning: |Error: )/ {
+      flush()
       title = substr($0, 5)
-      if ($0 ~ /^==> / && (title in known)) { pkg = title; text[pkg] = ""; paths = 0 }
+      if ($0 ~ /^==> / && (title in known)) { pkg = title; paths = 0 }
       else section = 0
       next
     }
     !section || pkg == "" { next }
-    / ha(s|ve) been installed to:$/ { paths = 1; next }
+    / ha(s|ve) been installed to:$/ { flush(); paths = 1; next }
     paths && /^[ \t]/ { next }
-    {
-      paths = 0
+    { paths = 0 }
+    /^[ \t]*$/ { flush(); next }
+    lead && /^[ \t]/ {
       gsub(/^[ \t]+|[ \t]+$/, "")
-      if ($0 != "") text[pkg] = (text[pkg] == "" ? "" : text[pkg] " ") $0
+      para = para " " ($0 ~ /`/ ? $0 : "`" $0 "`")
+      values = 1
+      next
     }
-    END { for (pkg in text) if (text[pkg] != "") print pkg ": " text[pkg] }')
+    {
+      if (values) flush()
+      gsub(/^[ \t]+|[ \t]+$/, "")
+      para = (para == "" ? "" : para " ") $0
+      lead = ($0 ~ /:$/)
+    }
+    END { flush(); for (i = 1; i <= total; i++) print out[i] }')
 }
 
 jsh::package_listed() {
