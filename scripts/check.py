@@ -7295,7 +7295,7 @@ print(json.dumps(problems))
             **environment,
         )
 
-    def test_helium_policy_reports_restart_and_missing_extension(self):
+    def test_helium_migrates_search_policy_and_restarts(self):
         import plistlib
 
         profile_root = self.home / "Helium"
@@ -7310,20 +7310,23 @@ print(json.dumps(problems))
                 "nngceckbapebfimnlniiiahkandclblb",
             ]
         }
-        (profile / "Preferences").write_text(json.dumps(prefs))
+        old_guid = "485bf7d3-0215-45af-87dc-538868000113"
+        (profile / "Preferences").write_text(
+            json.dumps(prefs | {"default_search_provider": {"guid": old_guid}})
+        )
         state = json.loads((role / "state.json").read_text())
         state["browser"] = {
             "enabled_labs_experiments": ["enable-experimental-web-platform-features"]
         }
         (profile_root / "Local State").write_text(json.dumps(state))
-        (profile / "Secure Preferences").write_text(json.dumps({"extensions": {"settings": {}}}))
-        manifest = self.home / "manifest.plist"
-        manifest.write_text(
-            json.dumps({"pfm_name": "ExtensionForceInstallWithSearchOrNewTabOverridesEnabled"})
-        )
         policy = self.home / "policy.plist"
         onepassword = "aeblfdkhhhdcdjpifhhbdiojplfjncoa"
-        stale_policy = plistlib.dumps({"ExtensionInstallForcelist": [onepassword]})
+        startpage = "fgmjlmbojbkmdpofahffgcpkhkngfpef"
+        stale_policy = plistlib.dumps({
+            "DefaultSearchProviderName": "Startpage",
+            "ExtensionInstallForcelist": [onepassword, startpage],
+            "ExtensionForceInstallWithSearchOrNewTabOverridesEnabled": True,
+        })
         policy.write_bytes(stale_policy)
         python = shlex.quote(str(self.venv("python")))
         self.tool(
@@ -7338,18 +7341,21 @@ print(json.dumps(problems))
         self.tool("pgrep", '[ -e "$HOME/closed" ] && exit 1\necho 123')
         self.tool("osascript", 'touch "$HOME/closed"')
         self.tool("open", 'rm -f "$HOME/closed"\ntouch "$HOME/launched"')
-        self.tool("plutil", 'cat "$5"')
         self.tool("killall", "exit 0")
         variables = {
             "patches_helium_profile_root": str(profile_root),
             "patches_helium_policy_path": str(policy),
             "patches_helium_policy_become": True,
-            "patches_helium_manifest_path": str(manifest),
         }
 
-        blocked, _ = self.browser_play("helium", variables)
-        self.assertNotEqual(blocked.returncode, 0)
-        self.assertIn("Run sudo -v first, then rerun", blocked.stdout)
+        blocked, errors = self.browser_play("helium", variables)
+        self.assertEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
+        self.assertFalse(any(event[:2] == ["item", "fail"] for event in errors), errors)
+        self.assertEqual(json.loads((profile / "Preferences").read_text()), prefs | {"default_search_provider": {"guid": old_guid}})
+        self.assertIn(
+            ["item", "notice", "Helium policy needs administrator access. Run `sudo -v` and then `make configure patches`"],
+            errors,
+        )
         self.assertEqual(policy.read_bytes(), stale_policy)
         self.assertFalse((self.home / "launched").exists())
 
@@ -7358,30 +7364,28 @@ print(json.dumps(problems))
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         written = plistlib.loads(policy.read_bytes())
-        self.assertTrue(written["ExtensionForceInstallWithSearchOrNewTabOverridesEnabled"])
-        self.assertIn("fgmjlmbojbkmdpofahffgcpkhkngfpef", written["ExtensionInstallForcelist"])
+        self.assertTrue(written["DefaultSearchProviderEnabled"])
+        self.assertEqual(written["DefaultSearchProviderName"], "DuckDuckGo")
+        self.assertEqual(
+            written["DefaultSearchProviderSearchURL"], "https://duckduckgo.com/?q={searchTerms}"
+        )
+        self.assertNotIn("ExtensionForceInstallWithSearchOrNewTabOverridesEnabled", written)
+        self.assertNotIn(startpage, written["ExtensionInstallForcelist"])
         self.assertIn("nngceckbapebfimnlniiiahkandclblb", written["ExtensionInstallForcelist"])
         self.assertNotIn(onepassword, written["ExtensionInstallForcelist"])
-        self.assertIn(
-            [
-                "item",
-                "notice",
-                "Startpage extension is missing or disabled; restart Helium, "
-                "enable extension downloads, and check helium://extensions",
-            ],
-            events,
+        actual_prefs = json.loads((profile / "Preferences").read_text())
+        self.assertEqual(
+            actual_prefs["default_search_provider"]["guid"], "485bf7d3-0215-45af-87dc-538868000092"
         )
         self.assertIn(["item", "changed", "Helium restarted"], events)
         self.assertTrue((self.home / "launched").exists())
-        self.assertNotIn(["item", "changed", str(profile / "Preferences")], events)
 
-    def test_helium_linux_does_not_check_the_macos_startpage_extension(self):
+    def test_helium_linux_writes_duckduckgo_policy(self):
         profile_root = self.home / "Helium"
         profile = profile_root / "Default"
         profile.mkdir(parents=True)
         (profile / "Preferences").write_text(json.dumps({"extensions": {"pinned_extensions": []}}))
         (profile_root / "Local State").write_text("{}\n")
-        (profile / "Secure Preferences").write_text(json.dumps({"extensions": {"settings": {}}}))
         self.tool("helium", "exit 0")
         self.tool("pgrep", "exit 1")
         variables = {
@@ -7393,14 +7397,9 @@ print(json.dumps(problems))
         result, events = self.browser_play("helium", variables, JSH_PLATFORM="linux")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn(
-            [
-                "item",
-                "notice",
-                "Startpage extension is missing or disabled; restart Helium, "
-                "enable extension downloads, and check helium://extensions",
-            ],
-            events,
+        written = json.loads((self.home / "policy.json").read_text())
+        self.assertEqual(
+            written["DefaultSearchProviderSearchURL"], "https://duckduckgo.com/?q={searchTerms}"
         )
 
     def test_helium_profile_matches_bash_merge_inputs(self):
@@ -7414,8 +7413,6 @@ print(json.dumps(problems))
         policy_values = json.loads(
             (ROOT / "ansible/roles/patches/files/helium/policy.json").read_text()
         )
-        policy_values["ExtensionForceInstallWithSearchOrNewTabOverridesEnabled"] = True
-        policy_values["ExtensionInstallForcelist"].append("fgmjlmbojbkmdpofahffgcpkhkngfpef")
         preferences = json.loads(
             (ROOT / "ansible/roles/patches/files/helium/preferences.json").read_text()
         )
@@ -7437,29 +7434,12 @@ print(json.dumps(problems))
         }
         (profile / "Preferences").write_text(json.dumps(existing))
         (profile_root / "Local State").write_text(json.dumps(state))
-        (profile / "Secure Preferences").write_text(
-            json.dumps(
-                {
-                    "extensions": {
-                        "settings": {"fgmjlmbojbkmdpofahffgcpkhkngfpef": {"disable_reasons": []}}
-                    }
-                }
-            )
-        )
-        manifest = self.home / "manifest.plist"
-        manifest.write_text(
-            json.dumps(
-                {"policy": {"pfm_name": "ExtensionForceInstallWithSearchOrNewTabOverridesEnabled"}}
-            )
-        )
         self.tool("pgrep", "exit 1")
-        self.tool("plutil", 'cat "$5"')
         self.tool("killall", "exit 0")
         variables = {
             "patches_helium_profile_root": str(profile_root),
             "patches_helium_policy_path": str(self.home / "policy.plist"),
             "patches_helium_policy_become": False,
-            "patches_helium_manifest_path": str(manifest),
             "patches_helium_toolbar_order": toolbar_order,
         }
 
@@ -8715,25 +8695,12 @@ esac""",
             for task in (admin, write):
                 self.assertIs(task["vars"]["ansible_worker_session_isolation"], False)
             self.assertIn("not ansible_check_mode", str(write["when"]))
-            # Helium stops with a failure; Waterfox skips the write and leaves a notice.
-            stop = next(
-                (
-                    item
-                    for item in flattened
-                    if "ansible.builtin.fail" in item
-                    and "needs sudo" in str(item["ansible.builtin.fail"])
-                ),
-                None,
-            )
-            if stop is not None:
-                self.assertIn(f"{role}_policy_admin.rc", str(stop["when"]))
-                continue
             self.assertIn(f"{role}_policy_admin.rc", str(write["when"]))
             notice = next(
                 item
                 for item in flattened
                 if item.get("name") == "notice"
-                and "needs sudo" in str(item.get("ansible.builtin.debug", {}))
+                and "`sudo -v`" in str(item.get("ansible.builtin.debug", {}))
             )
             self.assertIn("msg", notice["ansible.builtin.debug"])
 
