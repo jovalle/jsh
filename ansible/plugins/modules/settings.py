@@ -1,5 +1,5 @@
 #!/usr/bin/python
-"""Merge managed keys into an app-owned JSON, JSONC, or plist settings file."""
+"""Merge managed keys into an app-owned settings file."""
 
 from __future__ import annotations
 
@@ -7,9 +7,8 @@ DOCUMENTATION = r"""
 module: settings
 short_description: Merge managed keys into an app-owned settings file
 description:
-  - Reads the current file (JSON with comments and trailing commas allowed, or a plist),
-    merges the desired values over it, and writes formatted JSON or an XML plist only when the
-    result differs. An unreadable file fails without being written.
+  - Merges managed keys into JSON, JSONC, XML plists, or Gecko's LZ4-compressed JSON.
+    Writes only when the result differs. An unreadable file fails without being written.
   - Plists under /Library/Preferences are written with C(defaults import) and cfprefsd is
     restarted, so cached preferences do not overwrite them.
 options:
@@ -21,7 +20,7 @@ options:
     type: list
     elements: path
     default: []
-  format: {description: Format of I(path)., type: str, choices: [json, plist], default: json}
+  format: {description: Format of I(path)., type: str, choices: [json, plist, mozlz4], default: json}
   merge:
     description: C(deep) merges objects recursively like jq C(*), C(shallow) replaces top-level keys like jq C(+), C(replace) writes only the desired values.
     type: str
@@ -50,12 +49,14 @@ import shutil
 import subprocess
 import tempfile
 import time
+from itertools import islice
 
 from ansible.module_utils.basic import AnsibleModule
 
 STRING = r'"(?:[^"\\]|\\.)*"'
 COMMENTS = re.compile(rf"({STRING})|//[^\n]*|/\*[\s\S]*?\*/")
 TRAILING_COMMAS = re.compile(rf"({STRING})|,(?=\s*[}}\]])")
+MOZLZ4_MAGIC = b"mozLz40\0"
 
 
 def parse_jsonc(text: str) -> dict:
@@ -94,6 +95,57 @@ def canonical(value: dict) -> str:
     return json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def lz4_length(block, initial: int) -> int:
+    """Read a literal or match length, including any bytes beyond the token."""
+    length = initial
+    if initial == 15:
+        extra = next(block)
+        while extra == 255:
+            length += extra
+            extra = next(block)
+        length += extra
+    return length
+
+
+def decode_mozlz4(content: bytes) -> bytes:
+    if not content.startswith(MOZLZ4_MAGIC) or len(content) < 13:
+        raise ValueError("invalid mozLz4 header")
+    size = int.from_bytes(content[8:12], "little")
+    block = iter(memoryview(content)[12:])
+    decoded = bytearray()
+    try:
+        for token in block:
+            literals = lz4_length(block, token >> 4)
+            data = bytes(islice(block, literals))
+            if len(decoded) + literals > size or len(data) != literals:
+                raise ValueError("invalid mozLz4 literal length")
+            decoded.extend(data)
+            low = next(block, None)
+            if low is None:
+                break
+            offset = low + (next(block) << 8)
+            length = lz4_length(block, token & 15) + 4
+            if not 0 < offset <= len(decoded) or len(decoded) + length > size:
+                raise ValueError("invalid mozLz4 match")
+            match = decoded[-offset:]
+            decoded.extend((match * ((length + offset - 1) // offset))[:length])
+    except StopIteration as error:
+        raise ValueError("truncated mozLz4 block") from error
+    if len(decoded) != size:
+        raise ValueError("invalid mozLz4 decoded size")
+    return bytes(decoded)
+
+
+def encode_mozlz4(content: bytes) -> bytes:
+    # A single literal sequence is a valid LZ4 block and needs no native codec.
+    size = len(content)
+    length = bytes([min(size, 15) << 4])
+    if size >= 15:
+        extra, rest = divmod(size - 15, 255)
+        length += b"\xff" * extra + bytes([rest])
+    return MOZLZ4_MAGIC + size.to_bytes(4, "little") + length + content
+
+
 def main() -> None:
     module = AnsibleModule(
         argument_spec=dict(
@@ -101,7 +153,7 @@ def main() -> None:
             source=dict(type="path"),
             values=dict(type="dict"),
             overlays=dict(type="list", elements="path", default=[]),
-            format=dict(type="str", choices=["json", "plist"], default="json"),
+            format=dict(type="str", choices=["json", "plist", "mozlz4"], default="json"),
             merge=dict(type="str", choices=["deep", "shallow", "replace"], default="deep"),
             absent=dict(type="list", elements="list", default=[]),
             mode=dict(type="str", default="0644"),
@@ -134,6 +186,9 @@ def main() -> None:
             if params["format"] == "plist":
                 with open(path, "rb") as handle:
                     current = plistlib.load(handle)
+            elif params["format"] == "mozlz4":
+                with open(path, "rb") as handle:
+                    current = parse_jsonc(decode_mozlz4(handle.read()).decode("utf-8"))
             else:
                 with open(path, encoding="utf-8") as handle:
                     current = parse_jsonc(handle.read())
@@ -181,6 +236,8 @@ def main() -> None:
         content = plistlib.dumps(merged, fmt=plistlib.FMT_XML)
     else:
         content = (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        if params["format"] == "mozlz4":
+            content = encode_mozlz4(content)
     descriptor, staged = tempfile.mkstemp(dir=directory, prefix=".settings.")
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(content)

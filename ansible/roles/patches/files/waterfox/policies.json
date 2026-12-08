@@ -143,7 +143,7 @@
         "Method": "GET"
       }
     ],
-    "Default": "Startpage",
-    "DefaultPrivate": "Startpage"
+    "Default": "DuckDuckGo",
+    "DefaultPrivate": "DuckDuckGo"
   }
 }

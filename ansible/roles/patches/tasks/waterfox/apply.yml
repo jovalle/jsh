@@ -17,3 +17,9 @@
   register: patches_waterfox_toolbar
   changed_when: patches_waterfox_toolbar.stdout is reported_change
   check_mode: false
+
+- name: Waterfox Flatpak search defaults are applied
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/waterfox/search.yml"
+  vars:
+    patches_waterfox_search_check: false
+  when: patches_waterfox_search_pending | default(false)

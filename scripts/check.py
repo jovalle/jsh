@@ -7270,7 +7270,7 @@ print(json.dumps(problems))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(["item", "fail", f"JSH_WALLPAPER is not a file: {missing}"], events)
 
-    def browser_play(self, area, variables, **environment):
+    def browser_play(self, area, variables, *arguments, **environment):
         variables = {
             "jsh_script_env": {
                 "JSH_ROOT": str(ROOT),
@@ -7291,6 +7291,7 @@ print(json.dumps(problems))
             include,
             "-e",
             json.dumps(variables),
+            *arguments,
             ANSIBLE_ROLES_PATH=str(ROOT / "ansible/roles"),
             **environment,
         )
@@ -7401,6 +7402,70 @@ print(json.dumps(problems))
         self.assertEqual(
             written["DefaultSearchProviderSearchURL"], "https://duckduckgo.com/?q={searchTerms}"
         )
+        self.assertFalse(any("Startpage extension" in event[-1] for event in events))
+
+    def test_waterfox_policy_sets_both_defaults_and_keeps_startpage(self):
+        import plistlib
+
+        root = self.home / "Waterfox"
+        root.mkdir()
+        policy = self.home / "policy.plist"
+        self.tool("killall", "exit 0")
+        result, _ = self.browser_play("waterfox", {
+            "patches_waterfox_roots": [str(root)],
+            "patches_waterfox_policy_path": str(policy),
+            "patches_waterfox_policy_become": False,
+        })
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        engines = plistlib.loads(policy.read_bytes())["SearchEngines"]
+        self.assertEqual(engines["Default"], "DuckDuckGo")
+        self.assertEqual(engines["DefaultPrivate"], "DuckDuckGo")
+        startpage = next(engine for engine in engines["Add"] if engine["Name"] == "Startpage")
+        self.assertEqual(
+            startpage["URLTemplate"], "https://www.startpage.com/sp/search?query={searchTerms}"
+        )
+
+    def test_waterfox_flatpak_search_defaults_preserve_other_settings(self):
+        root = self.home / ".var/app/net.waterfox.waterfox/.waterfox"
+        profile = root / "Profiles/default"
+        profile.mkdir(parents=True)
+        (root / "profiles.ini").write_text(
+            "[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/default\n"
+        )
+        settings = profile / "search.json.mozlz4"
+        contents = {
+            "version": 14,
+            "engines": [{"id": "ddg", "_isConfigEngine": True, "_name": "DuckDuckGo"}],
+            "metaData": {
+                "defaultEngineId": "qwant",
+                "privateDefaultEngineId": "google",
+                "defaultEngineIdHash": "old",
+                "privateDefaultEngineIdHash": "old",
+                "locale": "en-US",
+            },
+        }
+        data = json.dumps(contents, separators=(",", ":")).encode()
+        original = b"mozLz40\0" + len(data).to_bytes(4, "little") + bytes((240, len(data) - 15)) + data
+        settings.write_bytes(original)
+        self.tool("pgrep", "exit 1")
+        variables = {"patches_waterfox_roots": [str(root)]}
+
+        plan, _ = self.browser_play("waterfox", variables, "--check", JSH_PLATFORM="linux")
+        self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+        self.assertEqual(settings.read_bytes(), original)
+
+        result, _ = self.browser_play("waterfox", variables, JSH_PLATFORM="linux")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        written = settings.read_bytes()
+        actual = json.loads(written[written.index(b"{", 12):])
+        contents["metaData"] = {
+            "defaultEngineId": "ddg", "privateDefaultEngineId": "ddg", "locale": "en-US"
+        }
+        self.assertEqual(actual, contents)
+        result, events = self.browser_play("waterfox", variables, JSH_PLATFORM="linux")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(["item", "changed", str(settings)], events)
 
     def test_helium_profile_matches_bash_merge_inputs(self):
         defaults = (ROOT / "ansible/roles/patches/defaults/main.yml").read_text()

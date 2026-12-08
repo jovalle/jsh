@@ -106,7 +106,7 @@
         patches_waterfox_policy_target is defined and patches_waterfox_policy_probe.msg is not defined
         and patches_waterfox_policy_probe is not changed
 
-    - name: "{{ patches_waterfox_policy_target }}"
+    - name: "{{ patches_waterfox_policy_target | default('Waterfox policy') }}"
       ansible.builtin.command: "true"
       changed_when: true
       check_mode: false
@@ -131,7 +131,7 @@
         patches_waterfox_policy_probe.msg is not defined and patches_waterfox_policy_probe is changed
         and not ansible_check_mode and patches_waterfox_policy_become | bool
 
-    - name: "{{ patches_waterfox_policy_target }}"
+    - name: "{{ patches_waterfox_policy_target | default('Waterfox policy') }}"
       settings:
         path: "{{ patches_waterfox_policy_target }}"
         values: "{{ patches_waterfox_policy_content }}"
@@ -140,6 +140,7 @@
       become: "{{ patches_waterfox_policy_become | bool }}"
       vars:
         ansible_worker_session_isolation: false
+      register: patches_waterfox_policy_write
       when: >-
         patches_waterfox_policy_target is defined and patches_waterfox_policy_probe.msg is not defined
         and patches_waterfox_policy_probe is changed and not ansible_check_mode
@@ -363,12 +364,34 @@
               changed_when: false
               check_mode: false
 
+            - name: Waterfox Flatpak search settings are checked
+              ansible.builtin.stat:
+                path: "{{ patches_waterfox_selected }}/search.json.mozlz4"
+              register: patches_waterfox_search
+              when: >-
+                jsh_platform != 'darwin'
+                and patches_waterfox_selected.startswith((patches_waterfox_flatpak_root | realpath) ~ '/')
+                and (patches_waterfox_policy_values.SearchEngines.Default | default('')) == 'DuckDuckGo'
+                and (patches_waterfox_policy_values.SearchEngines.DefaultPrivate | default('')) == 'DuckDuckGo'
+
+            - name: notice
+              ansible.builtin.debug:
+                msg: open Waterfox and search once to initialize its Flatpak search settings, then rerun
+              when: patches_waterfox_search.stat is defined and not patches_waterfox_search.stat.exists
+
+            - name: Waterfox Flatpak search defaults are checked
+              ansible.builtin.include_tasks: "{{ role_path }}/tasks/waterfox/search.yml"
+              vars:
+                patches_waterfox_search_check: true
+              when: patches_waterfox_search.stat.isreg | default(false)
+
             - name: ok
               ansible.builtin.debug:
                 msg: Waterfox profile preferences are current
               when: >-
                 patches_waterfox_user_pending is not changed
                 and patches_waterfox_toolbar_probe.stdout != 'pending'
+                and not patches_waterfox_search_pending | default(false)
 
             - name: Waterfox restarts for its profile settings
               ansible.builtin.include_role:
@@ -385,8 +408,11 @@
                 app_tasks: waterfox/apply.yml
                 app_pending: >-
                   {{ patches_waterfox_user_pending is changed
-                     or patches_waterfox_toolbar_probe.stdout == 'pending' }}
-                app_live: true
+                     or patches_waterfox_toolbar_probe.stdout == 'pending'
+                     or patches_waterfox_search_pending | default(false)
+                     or patches_waterfox_policy_write is changed
+                     or (ansible_check_mode and patches_waterfox_policy_probe is changed) }}
+                app_live: "{{ not patches_waterfox_search_pending | default(false) }}"
 
             - name: Waterfox profile state directory exists
               ansible.builtin.file:
