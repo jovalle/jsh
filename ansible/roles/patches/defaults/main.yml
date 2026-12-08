@@ -40,9 +40,10 @@ patches_waterfox_home: "{{ lookup('ansible.builtin.env', 'HOME') }}"
 patches_waterfox_config: "{{ lookup('ansible.builtin.env', 'XDG_CONFIG_HOME') or patches_waterfox_home ~ '/.config' }}"
 patches_waterfox_state: >-
   {{ lookup('ansible.builtin.env', 'XDG_STATE_HOME') or patches_waterfox_home ~ '/.local/state' }}
+patches_waterfox_flatpak_root: "{{ patches_waterfox_home }}/.var/app/net.waterfox.waterfox/.waterfox"
 patches_waterfox_roots: >-
   {{ [patches_waterfox_home ~ '/Library/Application Support/Waterfox'] if jsh_platform == 'darwin'
-     else [patches_waterfox_home ~ '/.waterfox', patches_waterfox_home ~ '/.var/app/net.waterfox.waterfox/.waterfox'] }}
+     else [patches_waterfox_home ~ '/.waterfox', patches_waterfox_flatpak_root] }}
 patches_waterfox_policy_path: /Library/Preferences/net.waterfox.waterfox.plist
 patches_waterfox_policy_become: true
 patches_waterfox_policy_overlays:

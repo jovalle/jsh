@@ -1,0 +1,30 @@
+---
+# Flatpak lacks a policy extension point. Its built-in DuckDuckGo engine uses the
+# stable ID "ddg"; Gecko accepts the ID of a built-in engine without a stored hash.
+- name: Waterfox Flatpak search settings are pending
+  settings: &search
+    path: "{{ patches_waterfox_selected }}/search.json.mozlz4"
+    format: mozlz4
+    values:
+      metaData:
+        defaultEngineId: ddg
+        privateDefaultEngineId: ddg
+    absent:
+      - - metaData
+        - defaultEngineIdHash
+      - - metaData
+        - privateDefaultEngineIdHash
+  check_mode: true
+  diff: false
+  register: patches_waterfox_search_probe
+  when: patches_waterfox_search_check | bool
+
+- name: Waterfox Flatpak search changes are recorded
+  ansible.builtin.set_fact:
+    patches_waterfox_search_pending: "{{ patches_waterfox_search_probe is changed }}"
+  when: patches_waterfox_search_check | bool
+
+- name: "{{ patches_waterfox_selected }}/search.json.mozlz4"
+  settings: *search
+  diff: false
+  when: not patches_waterfox_search_check | bool
