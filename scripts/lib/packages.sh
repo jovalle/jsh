@@ -119,9 +119,10 @@ jsh::brew_trust_directory() {
 }
 
 jsh::brew_update() {
-  local kind=$1 flag=$2 listing metadata name dependents item keep count status=0
+  local kind=$1 flag=$2 listing metadata name dependents item keep count restart_syncthing status=0
   local directory=${JSH_PACKAGE_STATE:-${JSH_TMP}}/brew
-  local -a outdated=() retired=() needed=()
+  local privileged='' retry
+  local -a outdated=() retired=() needed=() failed=() pending=()
   [[ ! -f ${directory}/${kind} ]] || return 0
   jsh::refresh brew "Checking Homebrew updates" brew update --quiet || return
   jsh::need jq || return
@@ -129,6 +130,12 @@ jsh::brew_update() {
   metadata=$(brew info --json=v2 --installed) || return
   if [[ ${kind} == casks ]]; then
     listing=$(brew outdated --cask --greedy-auto-updates --quiet) || return
+    # Homebrew can uninstall the old version before a privileged installer fails.
+    privileged=$(jq -r '
+      .casks[] | select(any(.artifacts[]? | objects;
+        has("pkg") or has("keyboard_layout")
+        or any(.installer, .uninstall | .. | objects; .sudo == true or has("pkgutil"))))
+      | .token' <<<"${metadata}") || return
     metadata=$(jq -r ".casks[] | select(.deprecated or .disabled) | .token" <<<"${metadata}") || return
   else
     listing=$(brew outdated --formula --quiet) || return
@@ -137,6 +144,11 @@ jsh::brew_update() {
   while IFS= read -r name; do
     [[ -n ${name} ]] || continue
     retired+=("${name}")
+    if [[ ${JSH_DRY_RUN} != 1 && -n ${privileged} ]] &&
+      jsh::package_listed "${privileged}" "${name##*/}" && ! jsh::admin; then
+      jsh::notice "Removing ${name} requires administrator access. Run \`sudo -v\` and then \`jsh update\`"
+      continue
+    fi
     if [[ ${kind} == formulae ]]; then
       dependents=$(brew uses --installed "${name}") || return
       if [[ -n ${dependents} ]]; then
@@ -167,23 +179,55 @@ jsh::brew_update() {
     [[ -n ${name} ]] || continue
     [[ ${kind}:${name} != casks:sublime-text ]] || continue
     local skip=0 retired_name
-    for retired_name in "${retired[@]}"; do
+    for retired_name in ${retired[@]+"${retired[@]}"}; do
       [[ ${retired_name} != "${name}" && ${retired_name##*/} != "${name}" ]] || skip=1
     done
     ((skip)) || outdated+=("${name}")
   done <<<"${listing}"
-  for name in "${outdated[@]}"; do
-    if jsh::task "Homebrew upgrade: ${name}" brew upgrade --no-ask "${flag}" "${name}"; then
+  for name in ${outdated[@]+"${outdated[@]}"}; do
+    if [[ ${JSH_DRY_RUN} != 1 && -n ${privileged} ]] &&
+      jsh::package_listed "${privileged}" "${name##*/}" && ! jsh::admin; then
+      pending+=("${name}")
+      continue
+    fi
+    restart_syncthing=0
+    # Replacing the formula does not reload an already-running daemon.
+    if [[ ${kind} == formulae && ${name##*/} == syncthing && ${JSH_DRY_RUN} != 1 ]] &&
+      brew services info syncthing --json 2>/dev/null |
+      jq -e 'any(.[]; .running == true and .registered == true)' >/dev/null; then
+      restart_syncthing=1
+    fi
+    if jsh::task "Homebrew upgrade for ${name}" brew upgrade --no-ask "${flag}" "${name}"; then
       jsh::changed "${name} upgraded" "${name} is outdated"
       if [[ ${JSH_DRY_RUN} != 1 ]]; then
         jsh::brew_caveats "${name}"
         [[ ${kind} != casks || ${JSH_KEEP_APPS:-0} != 1 ]] || jsh::brew_running "${name}"
       fi
+      if ((restart_syncthing)); then
+        jsh::task "Restarting Syncthing after upgrade" brew services restart syncthing || status=1
+      fi
     else
+      # Authorization may expire while Homebrew downloads the installer.
+      if [[ ${kind} == casks ]] && grep -Eq '^sudo: (a password is required|no password was provided)' "${JSH_TASK_LOG}"; then
+        pending+=("${name}")
+      else
+        failed+=("${name}")
+      fi
       status=1
     fi
   done
-  if ((status == 0)); then
+  if ((${#pending[@]})); then
+    printf -v retry ' %q' "${pending[@]}"
+    jsh::notice "Homebrew needs administrator access. Run \`sudo -v\` and then \`brew upgrade ${flag}${retry}\`"
+  fi
+  if ((${#failed[@]})); then
+    printf -v retry ' %q' "${failed[@]}"
+    jsh::notice "Retry with \`brew upgrade ${flag}${retry}\`"
+  fi
+  if ((status == 0 && ${#pending[@]} == 0)); then
+    if ((${#retired[@]} + ${#outdated[@]} == 0)); then
+      jsh::ok "Homebrew ${kind} are up to date"
+    fi
     mkdir -p -- "${directory}"
     : >"${directory}/${kind}"
   fi
@@ -284,7 +328,10 @@ jsh::mas() {
   fi
   jsh::need jq || return
   listing=$(mas outdated --json | jq -r "[.adamID, .name] | @tsv") || return
-  [[ -n ${listing} ]] || return 0
+  if [[ -z ${listing} ]]; then
+    jsh::ok "App Store apps are up to date"
+    return 0
+  fi
   if [[ ${JSH_DRY_RUN} != 1 ]] && ! jsh::admin; then
     jsh::notice 'For App Store updates, run `sudo -v` and then `jsh update`'
     return 0
