@@ -28,9 +28,6 @@ patches_helium_toolbar_order:
   - blockjmkbacgjkknlgpkjjiijinjdanf  # uBlock Origin
   - jplgfhpmjnbigmhklmmbgecoobifkmpa  # Proton VPN
   - nngceckbapebfimnlniiiahkandclblb  # Bitwarden
-patches_helium_manifest_path: >-
-  {{ '/Applications/Helium.app/Contents/Resources/net.imput.helium.manifest/Contents/Resources/'
-     ~ 'net.imput.helium.manifest' }}
 patches_helium_overlays:
   - "{{ patches_helium_config }}/jsh/helium/policy.json"
   - "{{ jsh_root }}/local/helium/policy.json"

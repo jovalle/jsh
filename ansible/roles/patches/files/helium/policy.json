@@ -1,8 +1,8 @@
 {
   "DefaultWebBluetoothGuardSetting": 3,
   "DefaultSearchProviderEnabled": true,
-  "DefaultSearchProviderName": "Startpage",
-  "DefaultSearchProviderSearchURL": "https://www.startpage.com/sp/search?query={searchTerms}",
+  "DefaultSearchProviderName": "DuckDuckGo",
+  "DefaultSearchProviderSearchURL": "https://duckduckgo.com/?q={searchTerms}",
   "ExtensionInstallForcelist": [
     "nngceckbapebfimnlniiiahkandclblb",
     "hehggadaopoacecdllhhajmbjkdcmajg",

@@ -21,7 +21,7 @@
   register: patches_helium_application
   when: jsh_platform == 'darwin'
 
-- name: info
+- name: skip
   ansible.builtin.debug:
     msg: "Skipping Helium configuration: Helium is not installed"
   when: >-
@@ -57,16 +57,6 @@
         label: "{{ item.item }}"
       when: item.stat.isreg | default(false)
 
-    - name: Helium macOS policy values are selected
-      ansible.builtin.set_fact:
-        patches_helium_policy_values: >-
-          {{ patches_helium_policy_values
-             | combine({'ExtensionForceInstallWithSearchOrNewTabOverridesEnabled': true,
-                        'ExtensionInstallForcelist':
-                          patches_helium_policy_values.ExtensionInstallForcelist
-                          + ['fgmjlmbojbkmdpofahffgcpkhkngfpef']}, recursive=true)
-             if jsh_platform == 'darwin' else patches_helium_policy_values }}
-
     - name: Helium policy is checked
       settings:
         path: "{{ patches_helium_policy_path }}"
@@ -78,7 +68,7 @@
 
     - name: ok
       ansible.builtin.debug:
-        msg: "{{ patches_helium_policy_path }}"
+        msg: Helium policy is current
       when: patches_helium_policy_probe is not changed
 
     - name: "{{ patches_helium_policy_path }}"
@@ -104,10 +94,10 @@
         patches_helium_policy_probe is changed
         and not ansible_check_mode and patches_helium_policy_become | bool
 
-    - name: Helium policy requires administrator access
-      ansible.builtin.fail:
-        msg: "{{ patches_helium_policy_path }} needs sudo. Run sudo -v first, then rerun."
-      when: patches_helium_policy_admin.rc | default(0) != 0
+    - name: notice
+      ansible.builtin.debug:
+        msg: "Helium policy needs administrator access. Run `sudo -v` and then `make configure patches`"
+      when: patches_helium_policy_admin is not skipped and patches_helium_policy_admin.rc | default(1) != 0
 
     - name: "{{ patches_helium_policy_path }}"
       settings:
@@ -118,57 +108,14 @@
       become: "{{ patches_helium_policy_become | bool }}"
       vars:
         ansible_worker_session_isolation: false
-      when: patches_helium_policy_probe is changed and not ansible_check_mode
+      when: >-
+        patches_helium_policy_probe is changed and not ansible_check_mode
+        and (not patches_helium_policy_become | bool or patches_helium_policy_admin.rc | default(1) == 0)
       register: patches_helium_policy_write
 
     - name: Helium policy change is recorded
       ansible.builtin.set_fact:
         patches_helium_policy_changed: "{{ patches_helium_policy_write is changed }}"
-
-    - name: Helium search policy manifest is read
-      ansible.builtin.command:
-        argv:
-          - plutil
-          - -convert
-          - json
-          - -o
-          - "-"
-          - "{{ patches_helium_manifest_path }}"
-      register: patches_helium_manifest
-      changed_when: false
-      check_mode: false
-      failed_when: false
-      when: jsh_platform == 'darwin'
-
-    - name: notice
-      ansible.builtin.debug:
-        msg: "cannot verify the temporary Helium search policy; check helium://policy"
-      when: jsh_platform == 'darwin' and patches_helium_manifest.rc != 0
-
-    - name: Helium temporary search policy is checked
-      ansible.builtin.command:
-        argv:
-          - jq
-          - -e
-          - >-
-            .. | objects |
-            select(.pfm_name? ==
-            "ExtensionForceInstallWithSearchOrNewTabOverridesEnabled")
-        stdin: "{{ patches_helium_manifest.stdout }}"
-      register: patches_helium_manifest_policy
-      changed_when: false
-      check_mode: false
-      failed_when: false
-      when: jsh_platform == 'darwin' and patches_helium_manifest.rc == 0
-
-    - name: notice
-      ansible.builtin.debug:
-        msg: >-
-          Helium does not list the temporary search policy; check helium://policy and choose
-          Startpage manually if needed
-      when: >-
-        jsh_platform == 'darwin' and patches_helium_manifest.rc == 0
-        and patches_helium_manifest_policy.rc != 0
 
     - name: Default Helium profile is checked
       ansible.builtin.stat:
@@ -194,12 +141,12 @@
 
     - name: notice
       ansible.builtin.debug:
-        msg: open Helium once to create a profile, then rerun
+        msg: "Open Helium once to create a profile, then run `make configure patches`"
       when: patches_helium_profiles | length == 0
 
     - name: notice
       ansible.builtin.debug:
-        msg: several profiles and no Default profile; choose one by hand
+        msg: Helium has several profiles and no Default profile. Choose which profile to configure.
       when: patches_helium_profiles | length > 1
 
     - name: Helium profile is selected
@@ -231,11 +178,15 @@
 
         - name: notice
           ansible.builtin.debug:
-            msg: restart Helium to apply the changed policy
+            msg: Restart Helium to apply the new policy
           when: patches_helium_policy_process.rc == 0
 
     - name: Helium profile preferences are managed
-      when: patches_helium_profiles | length == 1
+      # Pinned extensions depend on the installed policy. Leave the profile alone until it is ready.
+      when: >-
+        patches_helium_profiles | length == 1
+        and (ansible_check_mode or patches_helium_policy_probe is not changed
+             or patches_helium_policy_write is not skipped)
       block:
         - name: Helium profile values are selected
           ansible.builtin.command:
@@ -320,48 +271,6 @@
             msg: Helium profile preferences are current
           when: >-
             patches_helium_preferences_pending is not changed and patches_helium_state_pending is not changed
-
-        - name: Helium secure preferences are read
-          ansible.builtin.slurp:
-            src: "{{ patches_helium_profile }}/Secure Preferences"
-          register: patches_helium_secure_file
-          failed_when: false
-
-        - name: Helium secure preferences are decoded
-          ansible.builtin.set_fact:
-            patches_helium_secure: >-
-              {{ patches_helium_secure_file.content | b64decode | from_json
-                 if patches_helium_secure_file.content is defined else {} }}
-
-        - name: notice
-          ansible.builtin.debug:
-            msg: >-
-              Startpage extension is missing or disabled; restart Helium, enable extension
-              downloads, and check helium://extensions
-          vars:
-            patches_helium_startpage: >-
-              {{ (((patches_helium_secure.extensions | default({})).settings | default({}))
-                  .fgmjlmbojbkmdpofahffgcpkhkngfpef | default({})) }}
-          when: >-
-            jsh_platform == "darwin" and
-            (patches_helium_startpage is not mapping
-             or patches_helium_startpage | length == 0
-             or patches_helium_startpage.disable_reasons | default([]) is not sequence
-             or patches_helium_startpage.disable_reasons | default([]) | length != 0)
-
-        - name: ok
-          ansible.builtin.debug:
-            msg: Startpage extension is installed and enabled
-          vars:
-            patches_helium_startpage: >-
-              {{ (((patches_helium_secure.extensions | default({})).settings | default({}))
-                  .fgmjlmbojbkmdpofahffgcpkhkngfpef | default({})) }}
-          when: >-
-            jsh_platform == "darwin"
-            and patches_helium_startpage is mapping
-            and patches_helium_startpage | length > 0
-            and patches_helium_startpage.disable_reasons | default([]) is sequence
-            and patches_helium_startpage.disable_reasons | default([]) | length == 0
 
         - name: Helium unpacked extension files are checked
           ansible.builtin.stat:
