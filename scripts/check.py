@@ -3434,6 +3434,123 @@ esac""",
         self.assertTrue(any("unrelated-formula" in line for line in actions), actions)
         self.assertTrue(any("chatgpt" in line for line in actions), actions)
 
+    def test_brew_checks_each_privileged_cask_and_continues_without_sudo(self):
+        jq = shutil.which("jq")
+        if not jq:
+            self.skipTest("jq is required for Homebrew metadata")
+        (self.tools / "jq").symlink_to(jq)
+        self.tool("mas", "exit 0")
+        self.tool("sudo", """[ "$*" = "-n true" ] || exit 2
+echo check >> "$HOME/probes"
+[ -f "$HOME/authorized" ]""")
+        self.tool("brew", r"""case "$1" in
+  info) echo '{"formulae":[],"casks":[{"token":"zoom","artifacts":[{"pkg":["Zoom.pkg"]}]},
+    {"token":"regular","artifacts":[{"app":["Regular.app"]}]},
+    {"token":"citrix-workspace","artifacts":[{"pkg":["Workspace.pkg"]}]},
+    {"token":"tailscale-app","artifacts":[{"uninstall":{"pkgutil":"test"}},{"pkg":["Tailscale.pkg"]}]}]}' ;;
+  outdated) if [ "$2" = --cask ]; then printf '%s\n' citrix-workspace regular tailscale-app zoom; fi ;;
+  upgrade) echo "$4" >> "$HOME/upgraded" ;;
+esac""")
+
+        def update(*args):
+            result = subprocess.run(
+                ["bash", str(ROOT / "scripts/packages.sh"), "--update", *args, "maintenance"],
+                env=self.env | {"JSH_PLATFORM": "darwin"},
+                cwd=self.home, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+        preview = update("--dry-run")
+        self.assertIn("! zoom is outdated  would change", preview)
+        self.assertFalse((self.home / "probes").exists())
+        self.assertFalse((self.home / "upgraded").exists())
+        blocked = update()
+        self.assertEqual((self.home / "upgraded").read_text(), "regular\n")
+        self.assertEqual((self.home / "probes").read_text(), "check\n" * 3)
+        self.assertIn("Finished with notices  1 changed", blocked)
+        self.assertIn("  • Homebrew needs administrator access. Run `sudo -v` and then "
+                      "`brew upgrade --cask citrix-workspace tailscale-app zoom`", blocked)
+        self.assertIn("✓ App Store apps are up to date", blocked)
+        self.assertNotIn("✕", blocked)
+        (self.home / "authorized").touch()
+        applied = update()
+        self.assertIn("Ready  4 changed", applied)
+        self.assertNotIn("Action needed", applied)
+        self.assertEqual((self.home / "upgraded").read_text().splitlines(),
+                         ["regular", "citrix-workspace", "regular", "tailscale-app", "zoom"])
+
+    def test_update_counts_each_upgrade_and_policy_error_once(self):
+        checkout = self.configure_fixture()
+        for name in ("scripts/packages.sh", "scripts/lib/packages.sh"):
+            shutil.copy2(ROOT / name, checkout / name)
+        self.tool("jq", "cat >/dev/null")
+        self.tool(
+            "brew",
+            r"""case "$1" in
+  info) echo '{}' ;;
+  outdated) if [ "$2" = --cask ]; then printf '%s\n' citrix-workspace current tailscale-app zoom; fi ;;
+  upgrade) case "$4" in
+    current) exit 0 ;;
+    tailscale-app) printf 'sudo: a password is required\n'; exit 1 ;;
+    *) printf 'Error upgrading %s' "$4"; exit 1 ;;
+  esac ;;
+esac""",
+        )
+        playbook = checkout / "local/ansible/venv/bin/ansible-playbook"
+        playbook.write_text("""#!/usr/bin/env bash
+set --
+. "$JSH_ROOT/scripts/lib/common.sh"
+jsh::fail "Helium policy requires administrator access"
+exit 2
+""")
+        for mode in ("renderer", "plain"):
+            if mode == "plain":
+                self.tool("python3", "exit 1")
+            result = subprocess.run(
+                ["bash", str(checkout / "scripts/configure.sh"), "--update", "patches"],
+                env=self.env | {"JSH_PLATFORM": "darwin"},
+                cwd=self.home,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("Finished with errors  1 changed  4 failed", result.stdout)
+            self.assertEqual(result.stdout.count("    Log: "), 3)
+            self.assertIn("    Error upgrading zoom\n", result.stdout)
+            self.assertEqual(
+                result.stdout.split("\nFailed\n")[-1].splitlines(),
+                [
+                    "  ✕ Homebrew upgrade for citrix-workspace (exit 1)",
+                    "  ✕ Homebrew upgrade for tailscale-app (exit 1)",
+                    "  ✕ Homebrew upgrade for zoom (exit 1)",
+                    "  ✕ Helium policy requires administrator access",
+                    "",
+                    "Action needed",
+                    "  • Homebrew needs administrator access. Run `sudo -v` and then `brew upgrade --cask tailscale-app`",
+                    "  • Retry with `brew upgrade --cask citrix-workspace zoom`",
+                ],
+            )
+
+    def test_silent_playbook_exit_after_maintenance_failure_is_reported(self):
+        checkout = self.configure_fixture()
+        (checkout / "scripts/packages.sh").write_text("exit 3\n")
+        playbook = checkout / "local/ansible/venv/bin/ansible-playbook"
+        playbook.write_text("#!/bin/sh\nexit 2\n")
+        result = subprocess.run(
+            ["bash", str(checkout / "scripts/configure.sh"), "--update", "patches"],
+            env=self.env,
+            cwd=self.home,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("No changes made  2 failed", result.stdout)
+        self.assertIn("  ✕ maintenance failed (exit 3)", result.stdout)
+        self.assertIn("  ✕ Host configuration failed (exit 2)", result.stdout)
+
     def test_brew_update_includes_unlisted_packages_and_removes_deprecated(self):
         if os.uname().sysname == "Darwin":
             self.tool(
@@ -3496,6 +3613,48 @@ esac""",
         self.assertNotIn(
             "gemini-cli", next(line for line in actions.splitlines() if line.startswith("upgrade"))
         )
+
+    def test_brew_update_restarts_running_registered_syncthing(self):
+        jq = shutil.which("jq")
+        if not jq:
+            self.skipTest("jq is required for Homebrew metadata")
+        (self.tools / "jq").symlink_to(jq)
+        self.tool(
+            "brew",
+            """case "$1" in
+  update) exit 0 ;;
+  info) printf '%s\\n' '{"formulae":[],"casks":[]}' ;;
+  outdated) [ "$2" != --formula ] || printf '%s\\n' syncthing ;;
+  upgrade) printf '%s\\n' "$*" >> "$HOME/actions" ;;
+  services)
+    case "$2" in
+      info) printf '[{"running":%s,"registered":%s}]\\n' "$RUNNING" "$REGISTERED" ;;
+      restart) printf '%s\\n' "$*" >> "$HOME/actions" ;;
+      *) exit 2 ;;
+    esac ;;
+  *) exit 2 ;;
+esac""",
+        )
+        command = ["bash", str(ROOT / "scripts/packages.sh"), "--update", "maintenance"]
+        actions = self.home / "actions"
+        for running, registered, preview, expected in (
+            ("true", "true", True, []),
+            ("true", "true", False, ["upgrade --no-ask --formula syncthing", "services restart syncthing"]),
+            ("false", "true", False, ["upgrade --no-ask --formula syncthing"]),
+            ("true", "false", False, ["upgrade --no-ask --formula syncthing"]),
+        ):
+            with self.subTest(running=running, registered=registered, preview=preview):
+                actions.unlink(missing_ok=True)
+                arguments = [*command[:2], "--dry-run", *command[2:]] if preview else command
+                result = subprocess.run(
+                    arguments,
+                    env=self.env | {"JSH_PLATFORM": "linux", "RUNNING": running, "REGISTERED": registered},
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(actions.read_text().splitlines() if actions.exists() else [], expected)
 
     def test_packages_reject_nonbootstrap_groups(self):
         checkout = self.home / "packages"
