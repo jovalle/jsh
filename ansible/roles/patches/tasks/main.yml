@@ -11,3 +11,6 @@
 
 - name: Waterfox settings are managed
   ansible.builtin.include_tasks: waterfox/main.yml
+
+- name: Spotify is patched with Spotifi
+  ansible.builtin.include_tasks: spotify/main.yml

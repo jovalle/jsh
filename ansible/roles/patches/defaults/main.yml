@@ -52,3 +52,6 @@ patches_waterfox_policy_overlays:
 patches_waterfox_user_overlays:
   - "{{ patches_waterfox_config }}/jsh/waterfox/user.js"
   - "{{ jsh_root }}/local/waterfox/user.js"
+
+# spotify
+patches_spotify_repo: https://github.com/jovalle/spotifi.git

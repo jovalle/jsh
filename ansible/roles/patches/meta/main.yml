@@ -1,7 +1,7 @@
 ---
 galaxy_info:
   author: jsh
-  description: Apply managed settings to VS Code, Sublime Text, Helium, and Waterfox
+  description: Apply managed settings to VS Code, Sublime Text, Helium, Waterfox, and Spotify
   license: MIT
   min_ansible_version: "2.21"
   platforms:
