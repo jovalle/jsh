@@ -1,0 +1,10 @@
+---
+- name: Spotifi patches Spotify
+  ansible.builtin.command:
+    argv:
+      - "{{ role_path }}/files/spotify/apply.sh"
+      - "{{ patches_spotify_repo }}"
+  environment: "{{ jsh_script_env }}"
+  register: patches_spotify
+  changed_when: patches_spotify.stdout is reported_change
+  check_mode: false

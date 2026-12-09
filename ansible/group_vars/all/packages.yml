@@ -312,6 +312,8 @@ packages_roles:
         - visual-studio-code
         - waterfox
     linux:
+      brew:
+        - spicetify-cli
       flatpak:
         - com.sublimetext.three
         - net.waterfox.waterfox

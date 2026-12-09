@@ -6549,6 +6549,7 @@ print(json.dumps(problems))
                 ("sublime/main.yml", None),
                 ("helium/main.yml", None),
                 ("waterfox/main.yml", None),
+                ("spotify/main.yml", None),
             ],
         )
 
@@ -6562,6 +6563,142 @@ print(json.dumps(problems))
         self.assertEqual(
             result, {"casks": ["helium-browser", "sublime-text", "visual-studio-code", "waterfox"]}
         )
+
+    def test_spotify_role_delegates_to_spotifi(self):
+        import sys
+        from concurrent.futures import ThreadPoolExecutor
+
+        remote = self.home / "remote"
+        remote.mkdir()
+        launcher = remote / "bin/spotifi"
+        launcher.parent.mkdir()
+        launcher.write_text(
+            """import os
+import sys
+from pathlib import Path
+
+assert sys.argv[1:3] == ["configure", "--managed"], sys.argv
+status = os.environ["SPOTIFI_FIXTURE_STATUS"]
+if status == "failure":
+    sys.exit("Spotify patch failed in fixture")
+if "--dry-run" in sys.argv:
+    assert "--offline" not in sys.argv
+    status = "drift"
+elif status == "offline":
+    assert "--offline" in sys.argv
+    status = "current"
+elif status == "changed":
+    Path(os.environ["XDG_CONFIG_HOME"]).write_text("first version")
+print(status)
+"""
+        )
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", *args],
+                cwd=remote,
+                env=self.env,
+                text=True,
+            ).strip()
+
+        git("init", "-q", "-b", "main")
+        git("add", "bin/spotifi")
+        git("commit", "-qm", "fixture first version")
+        cache = self.home / "cache"
+        config = self.home / "config"
+        checkout = cache / "jsh/spotifi/main"
+        platform = "darwin" if os.uname().sysname == "Darwin" else "debian"
+        self.tool("python3", 'exec "$SPOTIFI_FIXTURE_PYTHON" "$@"')
+
+        def play(*flags, status="changed", mirrors_only=False, expected=0):
+            result, events = self.personalization_play(
+                "patches",
+                {"patches_spotify_repo": str(remote)},
+                *flags,
+                tasks_from="spotify/main.yml",
+                SPOTIFI_FIXTURE_STATUS=status,
+                SPOTIFI_FIXTURE_PYTHON=sys.executable,
+                XDG_CACHE_HOME=str(cache),
+                XDG_CONFIG_HOME=str(config),
+                JSH_MIRRORS_ONLY=str(int(mirrors_only)),
+                JSH_PLATFORM=platform,
+            )
+            if expected:
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return [event[1:] for event in events if event[0] == "item"]
+
+        self.assertTrue(any(event[0] == "added" for event in play("--check")))
+        self.assertFalse(cache.exists())
+        self.assertTrue(any(event[0] == "skip" for event in play(mirrors_only=True)))
+        self.assertFalse(cache.exists())
+        self.assertFalse(config.exists())
+        remote.rename(self.home / "unavailable")
+        play(expected=1)
+        self.assertFalse(checkout.exists())
+        (self.home / "unavailable").rename(remote)
+        self.assertTrue(any(event[0] == "changed" for event in play()))
+        self.assertTrue(checkout.is_dir())
+        self.assertEqual(config.read_text(), "first version")
+        launcher.write_text(launcher.read_text().replace("first version", "latest version"))
+        git("commit", "-qam", "fixture latest version")
+        self.assertTrue(any(event[0] == "changed" for event in play("--check")))
+        self.assertTrue(any(event[0] == "ok" for event in play(status="offline", mirrors_only=True)))
+        self.assertIn("first version", (checkout / "bin/spotifi").read_text())
+        self.assertEqual(config.read_text(), "first version")
+        self.assertTrue(
+            any(event[:2] == ["changed", "Spotifi checkout updated"] for event in play())
+        )
+        self.assertEqual(config.read_text(), "latest version")
+        self.assertEqual([event[0] for event in play(status="current")], ["ok"])
+        concurrent_cache = self.home / "concurrent"
+        arguments = [
+            str(ROOT / "ansible/roles/patches/files/spotify/apply.sh"),
+            str(remote),
+        ]
+        environment = self.env | {
+            "JSH_PLATFORM": platform,
+            "JSH_ROOT": str(ROOT),
+            "JSH_OUTPUT": "renderer",
+            "SPOTIFI_FIXTURE_PYTHON": sys.executable,
+            "SPOTIFI_FIXTURE_STATUS": "current",
+            "XDG_CACHE_HOME": str(concurrent_cache),
+        }
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            runs = [
+                executor.submit(
+                    subprocess.run,
+                    arguments,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                for _ in range(2)
+            ]
+            results = [run.result() for run in runs]
+        for result in results:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Spotify patches are current", result.stdout)
+        self.assertEqual(
+            "".join(result.stdout for result in results).count(
+                "\x1eitem\tadded\tSpotifi checkout\t"
+            ),
+            1,
+        )
+        self.assertTrue((concurrent_cache / "jsh/spotifi/main/bin/spotifi").is_file())
+        config.unlink()
+        remote.rename(self.home / "unavailable")
+        self.assertTrue(any(event[0] == "changed" for event in play("--check")))
+        self.assertFalse(config.exists())
+        self.assertTrue(any(event[0] == "ok" for event in play(status="offline", mirrors_only=True)))
+        (self.home / "unavailable").rename(remote)
+        for status in ("missing-prefs", "needs-write-access"):
+            self.assertTrue(any(event[0] == "notice" for event in play(status=status)))
+        play(status="failure", expected=1)
+        (checkout / "bin/spotifi").write_text("print('current')\n")
+        play(status="current", expected=1)
 
     def test_merged_roles_never_end_the_role(self):
         for role in ("desktop", "patches", "agentics"):
@@ -8029,7 +8166,7 @@ exec /usr/bin/stat "$@"
                         "obsidian signal spotify tailscale-app todoist-app vorssaint zoom"
                     ).split(),
                 },
-                **linux(flatpak=["com.spotify.Client", "com.todoist.Todoist"]),
+                **linux(brew=["spicetify-cli"], flatpak=["com.spotify.Client", "com.todoist.Todoist"]),
             },
             "display": {"darwin": {"brew": ["displayplacer"]}, "debian": {}, "rhel": {}},
             "wox": {
