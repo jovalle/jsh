@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360"
+     role="img" aria-labelledby="title description">
+  <title id="title">Ultrawide display toggle</title>
+  <desc id="description">Ctrl+Alt+Super+M splits a 5120 by 1440 desktop at x=2560.
+    The left monitor is primary. A second press restores one monitor.</desc>
+  <style>
+    text { fill: #f6fbff; text-anchor: middle; font-family: system-ui, sans-serif }
+    .name { font: bold 22px monospace; letter-spacing: 2px; fill: #a4efe4 }
+    .size { font-size: 46px; font-weight: 650 }
+    .key { font: bold 19px monospace }
+    #single { opacity: 0 }
+    @media (prefers-reduced-motion: no-preference) {
+      #single { animation: single 10s linear infinite }
+      #split { animation: split 10s linear infinite }
+      #divider { transform-origin: center; animation: divide 10s ease-in-out infinite }
+      #shortcut { animation: press 5s ease-in-out infinite }
+    }
+    @keyframes single {
+      0%, 20%, 80%, 100% { opacity: 1 }
+      24%, 76% { opacity: 0 }
+    }
+    @keyframes split {
+      0%, 24%, 76%, 100% { opacity: 0 }
+      30%, 70% { opacity: 1 }
+    }
+    @keyframes divide {
+      0%, 24%, 76%, 100% { transform: scaleY(0) }
+      30%, 70% { transform: scaleY(1) }
+    }
+    @keyframes press {
+      0%, 37%, 48%, 100% { transform: translateY(0); fill: #11233c }
+      41%, 44% { transform: translateY(4px); fill: #176e68 }
+    }
+  </style>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#0a172e"/>
+      <stop offset=".5" stop-color="#204669"/>
+      <stop offset=".82" stop-color="#69bcb5"/>
+      <stop offset="1" stop-color="#ffe4b7"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="360" fill="url(#sky)"/>
+  <circle cx="1110" cy="208" r="35" fill="#ffe4b7"/>
+  <path fill="#376783" d="M0 212 108 173 238 235 362 205 512 247 702 192 808 227 958 179 1080 238 1280 185V360H0Z"/>
+  <path fill="#204361" d="M0 186 182 259 320 237 468 276 677 224 830 264 973 233 1082 254 1280 207V360H0Z"/>
+  <path fill="#10243c" d="M0 236 210 280 360 265 591 296 740 279 932 294 1152 251 1280 262V360H0Z"/>
+
+  <g id="single">
+    <text class="name" x="640" y="81">ONE MONITOR</text>
+    <text class="size" x="640" y="145">5120 × 1440</text>
+  </g>
+  <g id="split">
+    <rect x="640" width="640" height="360" fill="#41308a" opacity=".24"/>
+    <text class="name" x="320" y="81">jsh-left (primary)</text>
+    <text class="size" x="320" y="145">2560 × 1440</text>
+    <text class="name" x="960" y="81">jsh-right</text>
+    <text class="size" x="960" y="145">2560 × 1440</text>
+  </g>
+  <path id="divider" d="M640 0V360" stroke="#f6fbff" stroke-width="4"/>
+  <g id="shortcut" fill="#11233c">
+    <rect x="494" y="286" width="292" height="48" rx="9" stroke="#a4efe4" stroke-width="2"/>
+    <text class="key" x="640" y="317">Ctrl + Alt + Super + M</text>
+  </g>
+</svg>
