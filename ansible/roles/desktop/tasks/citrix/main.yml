@@ -1,0 +1,116 @@
+---
+- name: Citrix ICA launcher is checked
+  ansible.builtin.stat:
+    path: /opt/Citrix/ICAClient/wfica.sh
+    get_checksum: false
+  register: desktop_citrix_launcher
+
+- name: info
+  ansible.builtin.debug:
+    msg: "Skipping Citrix workspace integration: Citrix Workspace is not installed"
+  when: not desktop_citrix_launcher.stat.executable | default(false)
+
+- name: Citrix desktop integration is configured
+  when: desktop_citrix_launcher.stat.executable | default(false)
+  vars:
+    desktop_citrix_toggle: >-
+      /bin/bash {{ (desktop_citrix_directory + '/workspace.sh') | quote }} toggle
+    desktop_citrix_previous_key: "/commands/custom/<Primary><Shift><Alt><Super>v"
+  block:
+    - name: Citrix desktop directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: u+rwx
+      loop:
+        - "{{ desktop_citrix_directory }}"
+        - "{{ desktop_data }}/applications"
+        - "{{ desktop_config }}/autostart"
+
+    - name: Citrix workspace files are current
+      ansible.builtin.copy:
+        src: "citrix/{{ item }}"
+        dest: "{{ desktop_citrix_directory }}/{{ item }}"
+        mode: preserve
+      loop:
+        - workspace.sh
+        - start.sh
+        - us.xkb
+        - listen.c
+
+    # GNU make's built-in C rule rebuilds only when listen.c is newer or listen is missing.
+    - name: Citrix XKB listener is built
+      community.general.make:
+        chdir: "{{ desktop_citrix_directory }}"
+        file: /dev/null
+        target: listen
+        params:
+          CFLAGS: -O2
+          LDLIBS: -lX11
+      when: not ansible_check_mode or desktop_citrix_directory is directory
+
+    - name: Citrix shortcut starts at XFCE login
+      ansible.builtin.template:
+        src: citrix/start.desktop.j2
+        dest: "{{ desktop_config }}/autostart/citrix.desktop"
+        mode: "0644"
+
+    # XFCE is the fallback when a custom layout prevents loading the XKB action.
+    - name: Citrix workspace shortcut is managed
+      ansible.builtin.include_tasks: keybindings/shortcut.yml
+      vars:
+        desktop_keybindings_shortcut_name: Citrix workspace
+        desktop_keybindings_shortcut_xfce: "<Primary><Alt><Super>Home"
+        desktop_keybindings_shortcut_command: "{{ desktop_citrix_toggle }}"
+
+    - name: Previous Citrix shortcut is checked
+      ansible.builtin.command:
+        argv:
+          - xfconf-query
+          - --channel
+          - xfce4-keyboard-shortcuts
+          - --property
+          - "{{ desktop_citrix_previous_key }}"
+      register: desktop_citrix_previous
+      changed_when: false
+      check_mode: false
+      failed_when: desktop_citrix_previous.rc not in [0, 1]
+
+    - name: Previous shortcut is released if it still toggles Citrix
+      community.general.xfconf:
+        channel: xfce4-keyboard-shortcuts
+        property: "{{ desktop_citrix_previous_key }}"
+        state: absent
+      when: desktop_citrix_previous.stdout == desktop_citrix_toggle
+
+    - name: Citrix ICA desktop entry opens on Workspace 2
+      ansible.builtin.template:
+        src: citrix/ica.desktop.j2
+        dest: "{{ desktop_data }}/applications/jsh-citrix-ica.desktop"
+        mode: "0644"
+
+    - name: ICA files use the workspace launcher
+      community.general.xdg_mime:
+        mime_types:
+          - application/x-ica
+        handler: jsh-citrix-ica.desktop
+
+    - name: Citrix Receiver helper is checked
+      ansible.builtin.stat:
+        path: /opt/Citrix/ICAClient/util/ctxwebhelper
+        get_checksum: false
+      register: desktop_citrix_receiver
+
+    - name: Citrix Receiver desktop entry is current
+      ansible.builtin.copy:
+        src: citrix/receiver.desktop
+        dest: "{{ desktop_data }}/applications/jsh-citrix-receiver.desktop"
+        mode: "0644"
+      when: desktop_citrix_receiver.stat.executable | default(false)
+
+    - name: Receiver links use the Citrix web helper
+      community.general.xdg_mime:
+        mime_types:
+          - x-scheme-handler/receiver
+        handler: jsh-citrix-receiver.desktop
+      when: desktop_citrix_receiver.stat.executable | default(false)

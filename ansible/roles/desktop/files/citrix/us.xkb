@@ -1,0 +1,49 @@
+xkb_keymap {
+  xkb_keycodes { include "evdev+aliases(qwerty)" };
+  xkb_types { include "complete"
+    // Only Ctrl+Alt+Super+Home stays local during an ICA keyboard grab.
+    // Preserve other Home shortcuts, including the Shift selection variants.
+    type "VDI" {
+      modifiers = Shift+Control+Mod1+Mod4;
+      map[Control+Mod1+Mod4] = Level2;
+      map[Shift] = Level1;
+      preserve[Shift] = Shift;
+      map[Control] = Level1;
+      preserve[Control] = Control;
+      map[Mod1] = Level1;
+      preserve[Mod1] = Mod1;
+      map[Mod4] = Level1;
+      preserve[Mod4] = Mod4;
+      map[Control+Mod1] = Level1;
+      preserve[Control+Mod1] = Control+Mod1;
+      map[Control+Mod4] = Level1;
+      preserve[Control+Mod4] = Control+Mod4;
+      map[Mod1+Mod4] = Level1;
+      preserve[Mod1+Mod4] = Mod1+Mod4;
+      map[Shift+Control] = Level1;
+      preserve[Shift+Control] = Shift+Control;
+      map[Shift+Mod1] = Level1;
+      preserve[Shift+Mod1] = Shift+Mod1;
+      map[Shift+Mod4] = Level1;
+      preserve[Shift+Mod4] = Shift+Mod4;
+      map[Shift+Control+Mod1] = Level1;
+      preserve[Shift+Control+Mod1] = Shift+Control+Mod1;
+      map[Shift+Control+Mod4] = Level1;
+      preserve[Shift+Control+Mod4] = Shift+Control+Mod4;
+      map[Shift+Mod1+Mod4] = Level1;
+      preserve[Shift+Mod1+Mod4] = Shift+Mod1+Mod4;
+      map[Shift+Control+Mod1+Mod4] = Level1;
+      preserve[Shift+Control+Mod1+Mod4] = Shift+Control+Mod1+Mod4;
+      level_name[Level1] = "Home";
+      level_name[Level2] = "Workspace";
+    };
+  };
+  xkb_compat { include "complete" };
+  xkb_symbols { include "pc+us+inet(evdev)"
+    replace key <HOME> {
+      type="VDI", symbols[Group1]=[Home, VoidSymbol],
+      actions[Group1]=[NoAction(),ActionMessage(report=press,genKeyEvent=false,data="vdi")]
+    };
+  };
+  xkb_geometry { include "pc(pc105)" };
+};

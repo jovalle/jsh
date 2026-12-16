@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Citrix Workspace Receiver Launcher
+NoDisplay=true
+TryExec=/opt/Citrix/ICAClient/util/ctxwebhelper
+Exec=/opt/Citrix/ICAClient/util/ctxwebhelper %u
+Icon=/opt/Citrix/ICAClient/icons/receiver.png
+MimeType=x-scheme-handler/receiver;

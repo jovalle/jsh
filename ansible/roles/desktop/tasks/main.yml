@@ -17,6 +17,13 @@
 - name: Keybindings are configured
   ansible.builtin.include_tasks: keybindings/main.yml
 
+- name: Citrix launches on Workspace 2
+  ansible.builtin.include_tasks: citrix/main.yml
+  when:
+    - jsh_host == 'colossus'
+    - jsh_desktop == 'xfce'
+    - lookup('ansible.builtin.env', 'XDG_SESSION_TYPE') == 'x11'
+
 - name: Audio is configured
   ansible.builtin.include_tasks: audio/main.yml
   when: jsh_platform != 'darwin'
