@@ -27,13 +27,6 @@ _j_lowercase() {
   printf '%s' "$1" | LC_ALL=C command tr '[:upper:]' '[:lower:]'
 }
 
-# Exact-name key: case-insensitive, so `jsh` also names `.jsh`.
-_j_name_key() {
-  local name
-  name=$(_j_lowercase "$1")
-  printf '%s' "${name#.}"
-}
-
 _j_find_code() {
   [[ -n ${_J_CODE_CMD} ]] && {
     printf '%s' "${_J_CODE_CMD}"
@@ -77,17 +70,7 @@ _j_ensure_dir() {
   [[ -d ${data_dir} ]] || command mkdir -p -- "${data_dir}"
 }
 
-_j_array_contains() {
-  local wanted=$1 item
-  shift
-  for item in "$@"; do
-    [[ ${item} == "${wanted}" ]] && return 0
-    [[ -e ${item} && -e ${wanted} && ${item} -ef ${wanted} ]] && return 0
-  done
-  return 1
-}
-
-# Immediate children of J_PATHS roots, every stack, and every stack's children.
+# Project and stack roots, their children, and each stack's children.
 _j_get_projects() {
   local root candidate
   local -a roots=()
@@ -98,13 +81,16 @@ _j_get_projects() {
   done
   [[ -z ${ZSH_VERSION:-} ]] || setopt localoptions nonomatch
   [[ ! -d ${J_STACKS} ]] || roots+=("${J_STACKS}")
-  for root in "${J_STACKS}"/*; do [[ ! -d ${root} ]] || roots+=("${root}"); done
   for root in "${roots[@]}"; do
     root=${root/#\~/${HOME}}
     [[ -d ${root} ]] || continue
+    _j_abspath "${root}"
     for candidate in "${root}"/*; do
       [[ ! -d ${candidate} ]] || _j_abspath "${candidate}"
     done
+  done
+  for candidate in "${J_STACKS}"/*/*; do
+    [[ ! -d ${candidate} ]] || _j_abspath "${candidate}"
   done
 }
 
@@ -232,47 +218,51 @@ _j_clean() {
   fi
 }
 
-_j_calculate_scores() {
-  [[ -f ${J_DATA} ]] || return 0
-  local now
-  now=$(_j_now)
-  command -p awk -F'|' -v now="${now}" -v decay="${_J_DECAY}" -v min="${_J_MIN_SCORE}" '
-    {
-      hours = now - $3
-      if (hours < 0) hours = 0
-      score = $2 * (decay ^ hours)
-      if (score >= min) printf "%.4f|%s\n", score, $1
-    }
-  ' "${J_DATA}"
-}
-
-_j_matches() {
-  local candidate query
-  candidate=$(_j_lowercase "$1")
-  shift
-  for query in "$@"; do
-    [[ ${candidate} == *$(_j_lowercase "${query}")* ]] || return 1
-  done
-}
-
+# Emit rank|score|path. Search and the picker share one ordering; --db is history only.
 _j_query() {
-  local exact_results="" results="" line score candidate exact_query=""
-  (($# != 1)) || exact_query=$(_j_name_key "$1")
-
-  while IFS='|' read -r score candidate; do
-    [[ -n ${candidate} && -d ${candidate} ]] || continue
-    if (($# == 0)) || _j_matches "${candidate}" "$@"; then
-      line="${score}|${candidate}"$'\n'
-      if [[ -n ${exact_query} && $(_j_name_key "${candidate##*/}") == "${exact_query}" ]]; then
-        exact_results+=${line}
-      else
-        results+=${line}
-      fi
+  local mode=$1 rank score candidate
+  shift
+  {
+    [[ ! -f ${J_DATA} ]] || command cat -- "${J_DATA}"
+    if [[ ${mode} != db ]]; then
+      _j_get_projects
     fi
-  done < <(_j_calculate_scores)
-
-  printf '%s' "${exact_results}" | command -p sort -t'|' -k1 -rn
-  printf '%s' "${results}" | command -p sort -t'|' -k1 -rn
+  } | JSH_TERMS="$(printf '%s\n' "$@")" LC_ALL=C command -p awk -F'|' \
+    -v now="$(_j_now)" -v decay="${_J_DECAY}" -v min="${_J_MIN_SCORE}" '
+    BEGIN {
+      n = split(tolower(ENVIRON["JSH_TERMS"]), terms, "\n")
+      if (n && length(terms[n]) > 1) sub(/^\./, "", terms[n])
+    }
+    function quality(path,    name, i, pos) {
+      if (!n) return 1
+      for (i = 1; i <= n; i++) if (!index(path, terms[i])) return 0
+      name = path
+      sub(/^.*\//, "", name)
+      sub(/^\./, "", name)
+      pos = index(name, terms[n])
+      if (pos == 1 && length(name) == length(terms[n])) return 4
+      if (pos == 1) return 3
+      if (pos) return 2
+      return 1
+    }
+    NF == 1 || NF == 3 {
+      if (seen[$1]) next
+      rank = quality(tolower($1))
+      if (!rank) next
+      score = 0
+      if (NF == 3) {
+        hours = now > $3 ? now - $3 : 0
+        score = $2 * (decay ^ hours)
+        if (score < min) next
+      }
+      seen[$1] = 1
+      printf "%d|%s|%s\n", rank, (score ? sprintf("%.8f", score) : "0"), $1
+    }
+  ' | LC_ALL=C command -p sort -t'|' -k1,1nr -k2,2nr -k3,3 |
+    while IFS='|' read -r rank score candidate; do
+      [[ -d ${candidate} ]] || continue
+      printf '%s|%s|%s\n' "${rank}" "${score}" "${candidate}"
+    done
 }
 
 _j_display_path() {
@@ -290,8 +280,8 @@ _j_list() {
   local line score entry_path
   local -a entries
   while IFS= read -r line; do
-    [[ -n ${line} ]] && entries+=("${line}")
-  done < <(_j_query)
+    [[ -n ${line} ]] && entries+=("${line#*|}")
+  done < <(_j_query db)
 
   if ((! ${#entries[@]})); then
     jsh::info 'No directories tracked yet.'
@@ -302,7 +292,7 @@ _j_list() {
   for line in "${entries[@]}"; do
     score=${line%%|*}
     entry_path=${line#*|}
-    printf '%-8s  %s\n' "${score}" "$(_j_display_path "${entry_path}")"
+    LC_ALL=C printf '%-8.4f  %s\n' "${score}" "$(_j_display_path "${entry_path}")"
   done
 }
 
@@ -314,54 +304,41 @@ _j_choose() {
     displays+=("$(_j_display_path "${entry}")")
   done
   selected=$(jsh::choose Directory "${displays[@]}") || return 1
+  [[ -n ${selected} ]] || return 1
   printf '%s' "${selected/#\~/${HOME}}"
 }
 
-_j_interactive() {
-  local line candidate project_path absolute_path sorted_path
-  local preferred_project=${_J_INTERACTIVE_PROJECT_PATH:-} exact_query=""
-  local -a paths extra_paths
-
-  [[ ${_J_INTERACTIVE_EXACT_ONLY:-} != true || $# != 1 ]] || exact_query=$(_j_name_key "$1")
-
-  while IFS= read -r line; do
-    [[ -n ${line} ]] || continue
-    candidate=${line#*|}
-    if [[ -n ${exact_query} && $(_j_name_key "${candidate##*/}") != "${exact_query}" ]]; then
-      continue
+_j_select() {
+  local mode=$1 open_code=$2 verbose=$3 rank score candidate best='' best_rank='' best_score=''
+  local selected
+  local -a paths=()
+  shift 3
+  while IFS='|' read -r rank score candidate; do
+    if [[ -z ${best} ]]; then
+      best=${candidate}
+      best_rank=${rank}
+      best_score=${score}
     fi
-    paths+=("${line#*|}")
-  done < <(_j_query "$@")
+    [[ ${mode} == pick || ${rank} == "${best_rank}" ]] || break
+    paths+=("${candidate}")
+  done < <(_j_query "${mode}" "$@")
 
-  if [[ -d ${preferred_project} && ${preferred_project} != "${PWD}" ]] &&
-    ! _j_array_contains "${preferred_project}" "${paths[@]}"; then
-    extra_paths+=("${preferred_project}")
-  fi
-  while IFS= read -r project_path; do
-    [[ -n ${project_path} ]] || continue
-    absolute_path=${project_path/#\~/${HOME}}
-    [[ -d ${absolute_path} && ${absolute_path} != "${PWD}" ]] || continue
-    if [[ -n ${exact_query} && $(_j_name_key "${absolute_path##*/}") != "${exact_query}" ]]; then
-      continue
+  if [[ -z ${best} ]]; then
+    if [[ ${mode} == pick ]]; then
+      jsh::notice 'No directories found.' >&2
+      return 1
     fi
-    _j_array_contains "${absolute_path}" "${paths[@]}" "${extra_paths[@]}" && continue
-    if (($# == 0)) || _j_matches "${absolute_path}" "$@"; then
-      extra_paths+=("${absolute_path}")
+    if (($# != 1)) || ! selected=$(_j_resolve_path "$1"); then
+      jsh::fail "No matching directory: $*" >&2
+      return 1
     fi
-  done < <(_j_get_projects)
-
-  if ((${#extra_paths[@]})); then
-    while IFS= read -r sorted_path; do
-      paths+=("${sorted_path}")
-    done < <(printf '%s\n' "${extra_paths[@]}" | command -p sort)
+  elif [[ ${mode} == pick ]] || { ((${#paths[@]} > 1)) && [[ ${best_rank} == 4 || ${best_score} == 0 ]]; }; then
+    selected=$(_j_choose "${paths[@]}") || return 1
+  else
+    selected=${best}
   fi
-
-  if ((! ${#paths[@]})); then
-    jsh::notice 'No directories found.'
-    return 1
-  fi
-
-  _j_choose "${paths[@]}"
+  [[ ${verbose} != true ]] || jsh::info "Selected $(_j_display_path "${selected}")"
+  _j_go "${open_code}" "${selected}"
 }
 
 _j_resolve_path() {
@@ -518,6 +495,10 @@ Usage:
   j --db              Show tracked directories and scores
   j --clean           Remove missing directories
 
+The last term favors exact directory names, then prefixes, substrings and
+finally parent paths. Earlier terms filter the full path. Within a tier,
+recent and frequent visits rank first. Use j pick to see the ranked list.
+
 `projects` summarizes the Git repositories in J_PATHS and every stack.
 
 Environment:
@@ -534,6 +515,8 @@ _j_go() {
   local previous=${PWD}
   if [[ $1 == true ]]; then
     _j_open_code_path "$2"
+  elif [[ ${PWD} -ef $2 ]]; then
+    return 0
   else
     builtin cd -- "$2" || return
     _J_PREV_DIR=${previous}
@@ -541,17 +524,12 @@ _j_go() {
 }
 
 j() {
-  local open_code=false verbose=false line best="" selected resolved project_path exact_match
-  local project_candidate absolute_path
-  local has_exact_conflict=false
-  local -a exact_matches project_matches
-  local -i count=0
+  local open_code=false verbose=false mode=jump
 
   jsh::color_init
   if ((! $#)) || [[ $1 == pick ]]; then
     ((! $#)) || shift
-    selected=$(_j_interactive "$@") || return
-    _j_go false "${selected}"
+    _j_select pick false false "$@"
     return
   fi
 
@@ -618,90 +596,9 @@ j() {
     return
   fi
 
-  if (($# == 0)); then
-    selected=$(_j_interactive)
-    [[ -n ${selected} ]] || return 0
-    _j_go "${open_code}" "${selected}"
-    return
-  fi
-
-  [[ ${verbose} != true ]] || jsh::info "Searching frecency database: ${J_DATA}"
-  while IFS= read -r line; do
-    [[ -n ${line} ]] || continue
-    [[ -n ${best} ]] || best=${line}
-    absolute_path=${line#*|}
-    if (($# == 1)) && [[ $(_j_name_key "${absolute_path##*/}") == $(_j_name_key "$1") ]]; then
-      exact_matches+=("${line#*|}")
-    fi
-    ((++count))
-  done < <(_j_query "$@")
-
-  if (($# == 1)); then
-    while IFS= read -r project_candidate; do
-      [[ -n ${project_candidate} ]] || continue
-      absolute_path=${project_candidate/#\~/${HOME}}
-      [[ -d ${absolute_path} ]] || continue
-      [[ $(_j_name_key "${absolute_path##*/}") == $(_j_name_key "$1") ]] || continue
-      if [[ -n ${project_path} ]] &&
-        ! _j_array_contains "${absolute_path}" "${project_path}"; then
-        has_exact_conflict=true
-      else
-        project_path=${absolute_path}
-      fi
-    done < <(_j_get_projects)
-
-    if [[ -n ${project_path} ]]; then
-      for exact_match in "${exact_matches[@]}"; do
-        _j_array_contains "${project_path}" "${exact_match}" || has_exact_conflict=true
-      done
-      if [[ ${has_exact_conflict} == true ]]; then
-        selected=$(_J_INTERACTIVE_EXACT_ONLY=true \
-          _J_INTERACTIVE_PROJECT_PATH="${project_path}" _j_interactive "$@")
-        [[ -n ${selected} ]] || return 1
-        best="0|${selected}"
-      else
-        best="0|${project_path}"
-      fi
-      count=1
-    fi
-  fi
-
-  if ((count)); then
-    local best_path=${best#*|}
-    [[ ${verbose} != true ]] ||
-      jsh::info "${count} database match(es), best $(_j_display_path "${best_path}")"
-    _j_go "${open_code}" "${best_path}"
-    return
-  fi
-
-  while IFS= read -r project_candidate; do
-    [[ -n ${project_candidate} && -d ${project_candidate} ]] || continue
-    _j_matches "${project_candidate}" "$@" || continue
-    _j_array_contains "${project_candidate}" "${project_matches[@]}" ||
-      project_matches+=("${project_candidate}")
-  done < <(_j_get_projects)
-
-  if ((${#project_matches[@]} == 1)); then
-    for selected in "${project_matches[@]}"; do break; done
-  elif ((${#project_matches[@]} > 1)); then
-    selected=$(_j_interactive "$@")
-    [[ -n ${selected} ]] || return 1
-  fi
-  if [[ -n ${selected} ]]; then
-    _j_go "${open_code}" "${selected}"
-    return
-  fi
-
-  if (($# == 1)); then
-    resolved=$(_j_resolve_path "$1")
-    if [[ -n ${resolved} && -d ${resolved} ]]; then
-      _j_go "${open_code}" "${resolved}"
-      return
-    fi
-  fi
-
-  jsh::fail "No matching directory: $*"
-  return 1
+  (($#)) || mode=pick
+  [[ ${verbose} != true ]] || jsh::info "Searching projects and history: ${J_DATA}"
+  _j_select "${mode}" "${open_code}" "${verbose}" "$@"
 }
 
 alias p='j'

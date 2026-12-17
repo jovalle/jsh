@@ -525,6 +525,21 @@ exit "__DOLLAR__status"
             [[ $(command wc -l < "$J_DATA") == *2* ]] || exit 6
         """)
 
+    def test_navigation_ranks_directory_names_before_busy_descendants(self):
+        (self.home / "Projects/jarvis/voice").mkdir(parents=True)
+        (self.home / "Projects/megaproject").mkdir()
+        self.each_shell(r"""
+            cd "$HOME" || exit 1
+            printf '%s|10000|%s\n' "$HOME/Projects/jarvis/voice" "$(_j_now)" > "$J_DATA"
+            j project && [[ $PWD == "$HOME/Projects" ]] || exit 2
+            j projects && [[ $PWD == "$HOME/Projects" ]] || exit 3
+            j - && [[ $PWD == "$HOME" ]] || exit 4
+            j jarv && [[ $PWD == "$HOME/Projects/jarvis" ]] || exit 5
+            j jarvis voi && [[ $PWD == "$HOME/Projects/jarvis/voice" ]] || exit 6
+            jsh::choose() { printf '%s\n' "$2"; }
+            j pick PROJECT && [[ $PWD == "$HOME/Projects" ]] || exit 7
+        """)
+
     def test_navigation_jumps_to_a_single_fuzzy_project_without_a_chooser(self):
         (self.home / "Projects/alphabet").mkdir(parents=True)
         self.each_shell("""
