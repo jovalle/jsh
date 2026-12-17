@@ -220,16 +220,44 @@ _j_clean() {
   fi
 }
 
+# Keep explicit choices separate from visits. Replace the previous choice for
+# this query and prune week-old entries under the same lock as the visit log.
+_j_remember() {
+  local key=$1 target=$2 file=${J_DATA}.choices temp now
+  [[ -n ${key} && ${key}${target} != *'|'* && ${key}${target} != *$'\n'* ]] || return 0
+  _j_ensure_dir && _j_lock_acquire || return 1
+  now=$(_j_now)
+  temp=$(mktemp "${file}.tmp.XXXXXX") || {
+    _j_lock_release
+    return 1
+  }
+  if {
+    [[ ! -f ${file} ]] || command cat -- "${file}"
+  } | JSH_KEY=${key} JSH_TARGET=${target} LC_ALL=C command -p awk -F'|' -v now="${now}" '
+    $3 != ENVIRON["JSH_KEY"] && now - $2 < 168 { print }
+    END { printf "%s|%s|%s|choice\n", ENVIRON["JSH_TARGET"], now, ENVIRON["JSH_KEY"] }
+  ' >"${temp}" && command mv -f -- "${temp}" "${file}"; then
+    _j_lock_release
+  else
+    command rm -f -- "${temp}"
+    _j_lock_release
+    return 1
+  fi
+}
+
 # Emit rank|score|path. Search and the picker share one ordering; --db is history only.
 _j_query() {
-  local mode=$1 rank score candidate
-  shift
+  local mode=$1 key=$2 rank score candidate
+  shift 2
   {
+    if [[ -n ${key} && -f ${J_DATA}.choices ]]; then
+      command cat -- "${J_DATA}.choices"
+    fi
     [[ ! -f ${J_DATA} ]] || command cat -- "${J_DATA}"
     if [[ ${mode} != db ]]; then
       _j_get_projects
     fi
-  } | JSH_TERMS="$(printf '%s\n' "$@")" LC_ALL=C command -p awk -F'|' \
+  } | JSH_KEY=${key} JSH_TERMS="$(printf '%s\n' "$@")" LC_ALL=C command -p awk -F'|' \
     -v now="$(_j_now)" -v decay="${_J_DECAY}" -v min="${_J_MIN_SCORE}" '
     BEGIN {
       n = split(tolower(ENVIRON["JSH_TERMS"]), terms, "\n")
@@ -247,6 +275,11 @@ _j_query() {
       if (pos) return 2
       return 1
     }
+    NF == 4 && $4 == "choice" && $3 == ENVIRON["JSH_KEY"] {
+      age = now > $2 ? now - $2 : 0
+      if (age < 168) bonus[$1] = 16 * (0.5 ^ (age / 24))
+      next
+    }
     NF == 1 || NF == 3 {
       if (seen[$1]) next
       rank = quality(tolower($1))
@@ -256,8 +289,9 @@ _j_query() {
         hours = now > $3 ? now - $3 : 0
         # Diminishing returns keep lifetime visit counts from dominating recency.
         score = (1 + log($2 > 0 ? $2 : 1)) * (decay ^ hours)
-        if (score < min) next
+        if (score < min && !bonus[$1]) next
       }
+      score += bonus[$1]
       seen[$1] = 1
       printf "%d|%s|%s\n", rank, (score ? sprintf("%.8f", score) : "0"), $1
     }
@@ -284,7 +318,7 @@ _j_list() {
   local -a entries
   while IFS= read -r line; do
     [[ -n ${line} ]] && entries+=("${line#*|}")
-  done < <(_j_query db)
+  done < <(_j_query db '')
 
   if ((! ${#entries[@]})); then
     jsh::info 'No directories tracked yet.'
@@ -313,9 +347,15 @@ _j_choose() {
 
 _j_select() {
   local mode=$1 open_code=$2 verbose=$3 rank score candidate best='' best_rank='' best_score=''
-  local selected
+  local runner='' key='' selected automatic=false picked=false
   local -a paths=()
   shift 3
+  if (($#)); then
+    key=$(
+      IFS=$'\t'
+      _j_lowercase "$*"
+    )
+  fi
   while IFS='|' read -r rank score candidate; do
     if [[ -z ${best} ]]; then
       best=${candidate}
@@ -323,8 +363,9 @@ _j_select() {
       best_score=${score}
     fi
     [[ ${mode} == pick || ${rank} == "${best_rank}" ]] || break
+    ((${#paths[@]} != 1)) || runner=${score}
     paths+=("${candidate}")
-  done < <(_j_query "${mode}" "$@")
+  done < <(_j_query "${mode}" "${key}" "$@")
 
   if [[ -z ${best} ]]; then
     if [[ ${mode} == pick ]]; then
@@ -335,13 +376,25 @@ _j_select() {
       jsh::fail "No matching directory: $*" >&2
       return 1
     fi
-  elif [[ ${mode} == pick ]] || { ((${#paths[@]} > 1)) && [[ ${best_rank} == 4 || ${best_score} == 0 ]]; }; then
-    selected=$(_j_choose "${paths[@]}") || return 1
-  else
+  elif [[ ${mode} == pick ]]; then
+    picked=true
+  elif [[ -z ${runner} ]]; then
     selected=${best}
+  elif LC_ALL=C command -p awk -v first="${best_score}" -v second="${runner}" \
+    'BEGIN { exit !(first > 0 && first >= 1.5 * second) }'; then
+    selected=${best}
+    automatic=true
+  else
+    picked=true
+  fi
+  if [[ ${picked} == true ]]; then
+    selected=$(_j_choose "${paths[@]}") || return 1
   fi
   [[ ${verbose} != true ]] || jsh::info "Selected $(_j_display_path "${selected}")"
-  _j_go "${open_code}" "${selected}"
+  _j_go "${open_code}" "${selected}" "${automatic}" || return
+  if [[ ${picked} == true ]]; then
+    _j_remember "${key}" "${selected}" || jsh::notice 'Could not save directory choice.'
+  fi
 }
 
 _j_resolve_path() {
@@ -500,7 +553,9 @@ Usage:
 
 The last term favors exact directory names, then prefixes, substrings and
 finally parent paths. Earlier terms filter the full path. Within a tier,
-recent and frequent visits rank first. Use j pick to see the ranked list.
+the leader needs 1.5 times the next score or j asks you to choose. Choices
+for that query lose half their weight daily and expire after a week.
+Use j pick to change a preference. Choices are stored in $J_DATA.choices.
 
 `projects` summarizes the Git repositories in J_PATHS and every stack.
 
@@ -521,7 +576,14 @@ _j_go() {
   elif [[ ${PWD} -ef $2 ]]; then
     return 0
   else
+    # An automatic tie-break is not a new vote. Zsh tracks during cd;
+    # Bash checks for a changed directory at the next prompt.
+    if [[ ${3:-} == true ]]; then
+      # shellcheck disable=SC2034 # Read by the Zsh chpwd hook.
+      local J_NO_HOOK=1
+    fi
     builtin cd -- "$2" || return
+    if [[ ${3:-} == true && -n ${BASH_VERSION:-} ]]; then _JSH_BASH_PWD=${PWD}; fi
     _J_PREV_DIR=${previous}
   fi
 }

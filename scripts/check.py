@@ -552,6 +552,46 @@ exit "__DOLLAR__status"
             j al && [[ $PWD == "$HOME/alpha" ]] || exit 1
         """)
 
+    def test_navigation_learns_choices_per_query_and_expires_them(self):
+        for name in ("Projects/frontend", "Stacks/work/frontend"):
+            (self.home / name).mkdir(parents=True)
+        self.each_shell(r"""
+            J_DATA="$HOME/choices-${BASH_VERSION:-zsh}"
+            _j_now() { printf '500000'; }
+            jsh::choose() { printf '%s\n' "$3"; }
+            j frontend && [[ $PWD == "$HOME/Stacks/work/frontend" ]] || exit 1
+            jsh::choose() { return 1; }
+            cd "$HOME" || exit 2
+            j FRONTEND && [[ $PWD == "$HOME/Stacks/work/frontend" ]] || exit 3
+            j front && exit 4
+            jsh::choose() { printf '%s\n' "$3"; }
+            j pick frontend && [[ $PWD == "$HOME/Projects/frontend" ]] || exit 5
+            jsh::choose() { return 1; }
+            j work frontend && [[ $PWD == "$HOME/Stacks/work/frontend" ]] || exit 6
+            j frontend && [[ $PWD == "$HOME/Projects/frontend" ]] || exit 7
+            _j_now() { printf '501000'; }
+            j frontend && exit 8
+            [[ $PWD == "$HOME/Projects/frontend" ]] || exit 9
+        """)
+
+    def test_navigation_prompts_for_close_scores_but_does_not_reinforce_a_clear_lead(self):
+        for name in ("Projects/frontend", "Stacks/work/frontend"):
+            (self.home / name).mkdir(parents=True)
+        self.each_shell(r"""
+            J_DATA="$HOME/confidence-${BASH_VERSION:-zsh}"
+            _j_now() { printf '500000'; }
+            jsh::choose() { printf 'asked\n' >> "$J_DATA.prompts"; return 1; }
+            printf '%s|%s|500000\n' "$HOME/Projects/frontend" 5 "$HOME/Stacks/work/frontend" 4 > "$J_DATA"
+            j front && exit 1
+            [[ -s $J_DATA.prompts ]] || exit 4
+            printf '%s|%s|500000\n' "$HOME/Projects/frontend" 50 "$HOME/Stacks/work/frontend" 4 > "$J_DATA"
+            _j_add() { printf 'visit\n' >> "$HOME/visits"; }
+            J_NO_HOOK=''
+            j frontend && [[ $PWD == "$HOME/Projects/frontend" ]] || exit 2
+            if [[ -n ${BASH_VERSION:-} ]]; then _jsh_bash_prompt; fi
+            [[ ! -e $HOME/visits ]] || exit 3
+        """)
+
     def test_navigation_jumps_to_a_single_fuzzy_project_without_a_chooser(self):
         (self.home / "Projects/alphabet").mkdir(parents=True)
         self.each_shell("""
