@@ -25,17 +25,22 @@ The [bootstrap](../../../install.sh) skips `dotfiles/.agents/skills/` when linki
 
 ## Where to make changes
 
-The benchmark host had 10 custom agents and 77 shared skills. Counts below describe
-that host, including its optional local projects.
+The benchmark host had 10 custom agents and 77 shared skills. Four bundled PR workflow skills
+were added afterward. Counts below describe that host with those four, including its optional
+local projects.
 
 | Source in the inventory | Count | Owner and update behavior                                                                                                                      |
 | ----------------------- | ----: | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sync`                  |    10 | Edit custom `*.agent.md` files in the synced VS Code prompts folder. The role links Copilot to that folder and does not recreate agent bodies. |
 | `adapter`               |    43 | Edit the short entry in [the checkout](../../../dotfiles/.agents/skills). Its detailed guides, examples or tools come from vendor clones.      |
-| `bundled`               |     5 | The checkout owns the skill and its local material. Four were condensed. The decision-log skill stayed unchanged.                              |
+| `bundled`               |     9 | The checkout owns the skill and its local material. Four were condensed. The decision-log skill stayed unchanged.                              |
 | `vendor`                |    25 | The installed directory links directly to an upstream package. Updates can replace its entry and resources.                                    |
 | `local`                 |     2 | A machine-local list links a separate project. Its own checkout controls its content.                                                          |
 | `installer`             |     2 | [The installer helper](files/rea.sh) manages Graphify and reverse-engineer-anything separately.                                                |
+
+The four later bundled skills, `babysit`, `council`, `modernize` and `ship`, adapt
+[tstack](https://github.com/t3dotgg/tstack) PR workflows. They have no vendor clone, so
+upstream changes need a manual review. They drop its model attribution and T3 Code tools.
 
 Both `adapter` and `bundled` use `agentics_skills_bundled`. For example,
 `~/.agents/skills/promql` points to `dotfiles/.agents/skills/promql` in this
