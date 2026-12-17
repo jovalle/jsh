@@ -12,7 +12,8 @@ environment and wait for a choice.
 
 Named branches allow local merge, push and PR, or keeping the branch. For detached
 HEAD offer only pushing a new branch and PR, or retaining it. Never offer discard.
-Keep the workspace for PRs and retention. Carry deferred findings into the PR.
+Keep the workspace for PRs and retention. Write the PR with `ship` in file mode and carry
+deferred findings into it.
 
 Before execution follow upstream Steps 5 and 6 for the chosen path. Verify merged
 results before any cleanup. Respect external or user-managed workspaces. Preserve

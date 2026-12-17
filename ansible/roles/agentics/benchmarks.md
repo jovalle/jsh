@@ -164,6 +164,33 @@ an editor actually loaded. Both versions may also need other reference files.
 | Half                                       |       2,034 |            −16.4% |
 | All                                        |       2,466 |             +1.4% |
 
+## Later addition. tstack PR workflows
+
+On 2026-12-17, four bundled skills replaced seven
+[tstack](https://github.com/t3dotgg/tstack) entries. `ship` merges `file-pr`,
+`full-stop` and `full-send`. `council` merges `council` and `sol-loop`.
+`babysit` replaces `babysit-pr` and its polling script with `gh pr checks --watch`
+and `gh event listen`. `modernize` is condensed. Model attribution and T3 Code
+tools were removed. `catch-up`, `takeover` and `leaving-pr-comments` were not
+imported. Their comment rules moved into `babysit`. These entries are not in the
+[inventory](entries.csv), whose snapshots predate them.
+
+| Measurement                               | tstack | Bundled |
+| ----------------------------------------- | -----: | ------: |
+| Entries                                   |      7 |       4 |
+| Entry tokens                              |  4,159 |   2,000 |
+| Discovery tokens                          |    144 |     153 |
+| Intended primary skill, new-skill prompts |      — |   18/18 |
+| Intended primary skill, neighbor controls |      — |   10/10 |
+| No skill on "Full stop." used as emphasis |      — |     2/2 |
+
+Two independent routing passes used the 81-entry catalog and 16 prompts. Nine
+prompts targeted the new skills. Five targeted `gh-fix-ci`,
+`gh-address-comments`, `requesting-code-review`, `receiving-code-review` and
+`quality-gates`. The rest were tasks that should load no skill, or should not
+load `modernize`. A routine rebase never selected `modernize`. One pass chose
+`finishing-a-development-branch` for it. No answers were scored.
+
 ## How to repeat the comparison
 
 1. Snapshot the installed entries, tool and delegation lists, vendor revisions

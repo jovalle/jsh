@@ -9,7 +9,8 @@ role replaces the copies.
 - Never add `Co-authored-by` trailers or any other AI attribution to commit messages. jsh's global
   `commit-msg` hook rejects them.
 - Never identify AI tools or agents in branch names, commit messages, pull request titles or
-  descriptions, or merge messages. Use neutral, task-based names instead.
+  descriptions, merge messages, or GitHub comments, reviews and replies. Use neutral, task-based
+  names instead.
 
 ## Naming
 
