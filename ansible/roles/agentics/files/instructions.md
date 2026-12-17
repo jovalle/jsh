@@ -18,6 +18,10 @@ role replaces the copies.
   scripts, and shell functions.
 - In a justfile, write a verb recipe that takes the noun as a parameter (`set target *args:`
   dispatching on `target`) instead of one hyphenated recipe per pair.
+- Shape commands as `<verb> <target> [qualifier]` from the repository root, such as
+  `just setup dragoon tivimate` or `just deploy andromeda`. Name each thing once: never prefix the
+  subproject or repeat the target (`just dragoon setup dragoon tivimate`). Root verbs route by
+  target to the subproject that owns it, and docs show only the root form.
 - Keep file and directory names to a single lowercase word when one word stays clear (`amt.yaml`,
   not `amt-power.yaml`). If one word is ambiguous, add context with a directory (`vault/set.sh`)
   before reaching for a hyphen.
