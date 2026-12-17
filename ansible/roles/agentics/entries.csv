@@ -48,7 +48,6 @@ k8s-network-troubleshooting,skill,adapter,,2763,187,187,187,,107,26,26,26
 k8s-storage-troubleshooting,skill,adapter,,2685,181,181,181,,115,25,25,25
 k8s-workload-troubleshooting,skill,adapter,,3189,197,197,197,,110,35,35,35
 loki,skill,adapter,,1921,155,155,155,,92,20,20,20
-mintlify,skill,adapter,7821,7821,7821,289,289,131,131,131,32,32
 nextjs-on-cloudflare,skill,vendor,632,632,632,632,632,96,96,96,96,96
 opentofu,skill,adapter,,1411,175,175,175,,175,23,23,23
 openui,skill,adapter,4273,4273,4273,4273,374,138,138,138,138,32

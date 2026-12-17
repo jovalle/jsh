@@ -5,9 +5,9 @@ catalog's 87 entry files from 207,435 to 92,043 tokens (55.6%). Most tasks use
 only a few files. In the broadest routing exercise the mean selected agent and
 skill cost fell from 2,433 to 1,602 tokens (34.2%).
 
-The [inventory](entries.csv) records every entry at each stage, including
-unchanged controls. See [maintenance](README.md) for where the files live and
-what happens during updates.
+The [inventory](entries.csv) lists the retained entries, including unchanged
+controls. The historical totals include one adapter since removed. See
+[maintenance](README.md) for where the files live and what happens during updates.
 
 ## How to read the numbers
 
@@ -84,25 +84,24 @@ static deployment reviews. Pre-rollout label design moved to PE.
 
 TW retained documentation, review and commit workflows. SWE-S retained its
 three engineering tiers, testing, escalation and approval rules. Humanizer
-preserves voice, Stop Slop cuts filler and scores prose, Unslop handles saved
-profiles and audits, and Mintlify handles platform-specific work. Ordinary
+preserves voice, Stop Slop cuts filler and scores prose, and Unslop handles saved
+profiles and audits. Ordinary
 copyedits can stay with TW. The six files fell from 22,262 to 3,866 tokens.
 
 Workers made two routing passes over 30 tasks and one over eight additional
 cases. The separate answer exercise assigned one entry to each of 38 prompts.
 Reviewers split the randomized pairs and scored each answer against its criterion.
 
-| Measurement                                  | Specialists | Writing |
-| -------------------------------------------- | ----------: | ------: |
-| Acceptance criteria passed                   |       36/38 |   38/38 |
-| Mean assigned entry tokens                   |       3,872 |   1,056 |
-| Mean selected tokens across 68 routes        |       5,501 |   1,796 |
-| Mean answer tokens                           |       70.68 |   70.63 |
-| More than one prose editor considered        |       10/14 |    0/14 |
-| Intended primary prose editor                |       12/14 |   14/14 |
-| Mintlify chosen on generic API or wiki tasks |         4/4 |     0/4 |
+| Measurement                           | Specialists | Writing |
+| ------------------------------------- | ----------: | ------: |
+| Acceptance criteria passed            |       36/38 |   38/38 |
+| Mean assigned entry tokens            |       3,872 |   1,056 |
+| Mean selected tokens across 68 routes |       5,501 |   1,796 |
+| Mean answer tokens                    |       70.68 |   70.63 |
+| More than one prose editor considered |       10/14 |    0/14 |
+| Intended primary prose editor         |       12/14 |   14/14 |
 
-Both explicit Mintlify cases still selected it. TW addressed the risk of a
+TW addressed the risk of a
 reversed staged change after an isolated commit. SWE-S distinguished a harmless
 unused import from a blocking issue. Reviewers preferred seven revised answers
 and six originals, with 25 ties. Unslop retained command guidance but lost the

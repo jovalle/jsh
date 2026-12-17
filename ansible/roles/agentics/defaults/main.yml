@@ -14,8 +14,6 @@ agentics_vscode_prompts: >-
      else agentics_config ~ '/Code/User/prompts' }}
 agentics_helium: "{{ agentics_home }}/Library/Application Support/net.imput.helium"
 agentics_native_hosts: "{{ agentics_home }}/.codex/chrome-native-hosts-v2.json"
-agentics_mintlify_docs: https://mintlify.com/docs/mcp
-agentics_mintlify_admin: https://mcp.mintlify.com
 
 # antigravity: Linux gets Google's App tarball and agy CLI; macOS gets both from casks.
 agentics_antigravity_data: "{{ lookup('ansible.builtin.env', 'XDG_DATA_HOME') or agentics_home ~ '/.local/share' }}"
@@ -73,7 +71,6 @@ agentics_skills_bundled:
   - k8s-storage-troubleshooting
   - k8s-workload-troubleshooting
   - loki
-  - mintlify
   - opentofu
   - openui
   - prometheus-label-strategy
@@ -120,14 +117,6 @@ agentics_skills_resources:
     - review-loop.md
   frontend-design:
     - LICENSE.txt
-  mintlify:
-    - reference/api-docs.md
-    - reference/cli.md
-    - reference/components.md
-    - reference/configuration.md
-    - reference/navigation.md
-    - reference/product-context.md
-    - reference/writing.md
   opentofu:
     - references/
   openui:
@@ -183,7 +172,6 @@ agentics_skills_repos:
   - {name: kubernetes, url: "https://github.com/k8s-servant/k8s-skills.git"}
   - {name: llmapps, url: "https://github.com/Shubhamsaboo/awesome-llm-apps.git"}
   - {name: mattpocock-skills, url: "https://github.com/mattpocock/skills.git"}
-  - {name: mintlify, url: "https://github.com/mintlify/docs.git"}
   - {name: oakoss, url: "https://github.com/oakoss/agent-skills.git"}
   - {name: openai-skills, url: "https://github.com/openai/skills.git"}
   - {name: stop-slop, url: "https://github.com/hardikpandya/stop-slop.git"}

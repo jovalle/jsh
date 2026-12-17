@@ -21,7 +21,7 @@ def guides(text, name):
             continue
         path = aliases[base] / tail
         aliases[var] = path
-        if var in ("root", "site"):
+        if var == "root":
             yield name, path / "SKILL.md"
         elif path.name == "SKILL.md":
             # The architecture adapter also reads a sibling skill for its vocabulary.

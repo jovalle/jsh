@@ -8697,7 +8697,7 @@ exec /usr/bin/stat "$@"
                 "agentics_skills_repos": [],
                 "agentics_skills_links": [],
                 "agentics_skills_bundled": [
-                    "promql", "humanizer", "mintlify", "improve-codebase-architecture", "quality-gates"
+                    "promql", "humanizer", "frontend-design", "improve-codebase-architecture", "quality-gates"
                 ],
                 "agentics_skills_local_lists": [],
             }
@@ -8738,8 +8738,8 @@ exec /usr/bin/stat "$@"
 
         (humanizer / "SKILL.md").write_text("---\nname: humanizer\n---\ndescription: outside frontmatter\n")
         items = check()
-        mintlify = "mintlify/agent-context/context/skills/mintlify"
-        self.assertIn(["notice", f"Skill mintlify upstream {mintlify}/SKILL.md: missing guide"], items)
+        frontend = "anthropics-skills/skills/frontend-design"
+        self.assertIn(["notice", f"Skill frontend-design upstream {frontend}/SKILL.md: missing guide"], items)
         self.assertIn(["notice", "Skill humanizer upstream humanizer/SKILL.md: missing frontmatter description"], items)
         self.assertNotIn(["ok", "5 skills load from ~/.agents/skills"], items)
         self.assertFalse((folder / "references").exists())
@@ -8747,10 +8747,7 @@ exec /usr/bin/stat "$@"
         guide(f"{engineering}/codebase-design", "codebase-design")
         (folder / "references").mkdir()
         (folder / "references/patterns.md").write_text("Patterns\n")
-        reference = guide(mintlify, "mintlify") / "reference"
-        reference.mkdir()
-        for topic in ("api-docs", "cli", "components", "configuration", "navigation", "product-context", "writing"):
-            (reference / f"{topic}.md").write_text("Guide\n")
+        (guide(frontend, "frontend-design") / "LICENSE.txt").write_text("Sample license\n")
         items = check()
         self.assertIn(["ok", "5 skills load from ~/.agents/skills"], items)
         self.assertFalse([item for item in items if item[0] in ("notice", "added", "changed")], items)

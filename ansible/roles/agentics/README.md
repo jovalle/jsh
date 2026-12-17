@@ -25,14 +25,14 @@ The [bootstrap](../../../install.sh) skips `dotfiles/.agents/skills/` when linki
 
 ## Where to make changes
 
-The benchmark host had 10 custom agents and 77 shared skills. Four bundled PR workflow skills
-were added afterward. Counts below describe that host with those four, including its optional
-local projects.
+The benchmark host had 10 custom agents and 77 shared skills. The counts below
+include its optional local projects, four later PR workflow skills and the
+removal of one adapter.
 
 | Source in the inventory | Count | Owner and update behavior                                                                                                                      |
 | ----------------------- | ----: | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sync`                  |    10 | Edit custom `*.agent.md` files in the synced VS Code prompts folder. The role links Copilot to that folder and does not recreate agent bodies. |
-| `adapter`               |    43 | Edit the short entry in [the checkout](../../../dotfiles/.agents/skills). Its detailed guides, examples or tools come from vendor clones.      |
+| `adapter`               |    42 | Edit the short entry in [the checkout](../../../dotfiles/.agents/skills). Its detailed guides, examples or tools come from vendor clones.      |
 | `bundled`               |     9 | The checkout owns the skill and its local material. Four were condensed. The decision-log skill stayed unchanged.                              |
 | `vendor`                |    25 | The installed directory links directly to an upstream package. Updates can replace its entry and resources.                                    |
 | `local`                 |     2 | A machine-local list links a separate project. Its own checkout controls its content.                                                          |
@@ -79,9 +79,9 @@ cannot recover their contents. For global rules edit
 
 After the clone and link steps, the role checks installed entries and runs a
 [read-only check](../../plugins/filter/references.py) against the current vendor
-tree. The 43 adapters use 44 guides because the architecture adapter also reads
+tree. The 42 adapters use 43 guides because the architecture adapter also reads
 `codebase-design`. Each guide must have the expected frontmatter name and a
-nonempty description. The role also checks 54 companion paths listed under
+nonempty description. The role also checks 47 companion paths listed under
 `agentics_skills_resources` in [the defaults](defaults/main.yml).
 
 Run `scripts/configure.sh --dry-run agentics` to check existing clones. A preview
@@ -94,7 +94,7 @@ with a pinned revision. A command can still change behavior at the same path.
 If a guide moves, update the adapter's `SKILL.md`. Keep its vendor path inline
 in backticks or use the literal double-quoted assignments shown in
 [PromQL](../../../dotfiles/.agents/skills/promql/SKILL.md) and
-[Mintlify](../../../dotfiles/.agents/skills/mintlify/SKILL.md). When adding or
+[Draw.io](../../../dotfiles/.agents/skills/drawio/SKILL.md). When adding or
 moving a companion, update both the adapter and its resource list. Paths are
 relative to the upstream guide's directory. End directory paths with `/`.
 Rerun the preview and verify the affected workflow.
