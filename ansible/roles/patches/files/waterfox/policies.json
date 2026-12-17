@@ -10,7 +10,7 @@
       "installation_mode": "normal_installed",
       "install_url": "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi",
       "private_browsing": true,
-      "default_area": "navbar"
+      "default_area": "menupanel"
     },
     "vpn@proton.ch": {
       "installation_mode": "normal_installed",
@@ -22,7 +22,7 @@
       "installation_mode": "normal_installed",
       "install_url": "https://addons.mozilla.org/firefox/downloads/latest/bitwarden-password-manager/latest.xpi",
       "private_browsing": true,
-      "default_area": "navbar"
+      "default_area": "menupanel"
     },
     "@unitedstatesenglishdictionary": {
       "installation_mode": "normal_installed",
@@ -110,6 +110,11 @@
     "{ce9f4b1f-24b8-4e9a-9051-b9e472b1b2f2}": {
       "installation_mode": "normal_installed",
       "install_url": "https://addons.mozilla.org/firefox/downloads/latest/clear-browsing-data/latest.xpi",
+      "default_area": "navbar"
+    },
+    "awesome-emoji-picker@rugk.github.io": {
+      "installation_mode": "normal_installed",
+      "install_url": "https://addons.mozilla.org/firefox/downloads/latest/awesome-emoji-picker/latest.xpi",
       "default_area": "navbar"
     },
     "{d533177a-94cc-4e48-8e75-3187f0a81236}": {

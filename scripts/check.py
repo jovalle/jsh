@@ -7775,10 +7775,14 @@ print(status)
             "placements": {
                 "nav-bar": [
                     "back-button",
+                    "awesome-emoji-picker_rugk_github_io-browser-action",
                     "addon_darkreader_org-browser-action",
                     "unified-extensions-button",
                     "ublock0_raymondhill_net-browser-action",
+                    "_446900e4-71c2-419f-a6a7-df9c091e268b_-browser-action",
+                    "personal-browser-action",
                 ],
+                "unified-extensions-area": ["other-browser-action"],
                 "widget-overflow-fixed-list": ["vpn_proton_ch-browser-action"],
             }
         }
@@ -7789,7 +7793,7 @@ print(status)
         self.tool("pgrep", "exit 1")
         self.tool(
             "stat",
-            """if [ "$1" = -L ] && [ "$2" = -c ] && [ "$3" = %a ]; then
+            """if [ "$(uname)" = Darwin ] && [ "$1" = -L ] && [ "$2" = -c ] && [ "$3" = %a ]; then
   shift 3
   exec /usr/bin/stat -L -f %Lp "$@"
 fi
@@ -7811,15 +7815,22 @@ exec /usr/bin/stat "$@"
         value = line.removeprefix('user_pref("browser.uiCustomization.state", ').removesuffix(");")
         rewritten = json.loads(json.loads(value))
         expected_pinned = [
-            "ublock0_raymondhill_net-browser-action",
             "vpn_proton_ch-browser-action",
-            "_446900e4-71c2-419f-a6a7-df9c091e268b_-browser-action",
             "addon_darkreader_org-browser-action",
             "_ce9f4b1f-24b8-4e9a-9051-b9e472b1b2f2_-browser-action",
+            "awesome-emoji-picker_rugk_github_io-browser-action",
         ]
         self.assertEqual(
             rewritten["placements"]["nav-bar"],
-            ["back-button", *expected_pinned, "unified-extensions-button"],
+            ["back-button", "unified-extensions-button", "personal-browser-action", *expected_pinned],
+        )
+        self.assertEqual(
+            rewritten["placements"]["unified-extensions-area"],
+            [
+                "other-browser-action",
+                "ublock0_raymondhill_net-browser-action",
+                "_446900e4-71c2-419f-a6a7-df9c091e268b_-browser-action",
+            ],
         )
         self.assertEqual(rewritten["placements"]["widget-overflow-fixed-list"], [])
 
