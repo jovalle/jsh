@@ -67,10 +67,34 @@ cannot recover their contents. For global rules edit
    [link role](../link/tasks/main.yml) backs up replaced files or links and
    refuses to replace real directories. A backup of a link preserves its target
    path, not the contents of that target.
-4. Check the installed target and the relevant upstream files after updates.
-   The role reports missing directories, missing `SKILL.md` files and missing
-   frontmatter descriptions. A valid entry can still refer to a renamed guide
-   or a changed CLI. Recheck the affected benchmark cases when that happens.
+4. Review any reference notices after updates. When upstream instructions or
+   command behavior change, repeat the affected [benchmark cases](benchmarks.md).
+
+## Upstream reference checks
+
+After the clone and link steps, the role checks installed entries and runs a
+[read-only check](../../plugins/filter/references.py) against the current vendor
+tree. The 43 adapters use 44 guides because the architecture adapter also reads
+`codebase-design`. Each guide must have the expected frontmatter name and a
+nonempty description. The role also checks 54 companion paths listed under
+`agentics_skills_resources` in [the defaults](defaults/main.yml).
+
+Run `scripts/configure.sh --dry-run agentics` to check existing clones. A preview
+skips repositories that have yet to be cloned. A real update checks the files
+after Git refreshes them. A broken reference produces a nonfatal notice with
+the skill and vendor-relative path and suppresses the all-clear message.
+The check never executes examples, repairs files or compares guide contents
+with a pinned revision. A command can still change behavior at the same path.
+
+If a guide moves, update the adapter's `SKILL.md`. Keep its vendor path inline
+in backticks or use the literal double-quoted assignments shown in
+[PromQL](../../../dotfiles/.agents/skills/promql/SKILL.md) and
+[Mintlify](../../../dotfiles/.agents/skills/mintlify/SKILL.md). When adding or
+moving a companion, update both the adapter and its resource list. Paths are
+relative to the upstream guide's directory. End directory paths with `/`.
+Rerun the preview and verify the affected workflow.
+
+## Inspect an installed skill
 
 From the checkout root, this read-only check verifies one local entry and
 shows where it looks for further guidance.
