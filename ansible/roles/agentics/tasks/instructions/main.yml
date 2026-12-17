@@ -18,17 +18,8 @@
       {{ lookup('ansible.builtin.file', role_path ~ '/files/instructions.md', rstrip=false) }}
   when: (agentics_home ~ '/.copilot') is directory
 
-# A real ~/.copilot/agents folder holds agents made outside VS Code, so it is left alone.
-- name: Copilot custom agents are linked
-  ansible.builtin.include_role:
-    name: link
-  vars:
-    link_items:
-      - src: "{{ agentics_vscode_prompts }}"
-        dest: "{{ agentics_home }}/.copilot/agents"
-  when: >-
-    (agentics_home ~ '/.copilot') is directory and agentics_vscode_prompts is directory
-    and ((agentics_home ~ '/.copilot/agents') is link or (agentics_home ~ '/.copilot/agents') is not directory)
+- name: Copilot custom agents
+  ansible.builtin.include_tasks: instructions/agents.yml
 
 - name: Agent instructions are written
   ansible.builtin.copy:
