@@ -47,17 +47,68 @@ agentics_skills_bundled:
   - project-verification
   - quality-gates
   - show-me-your-work
+  # Short local entry points load detailed upstream references from the vendor clones on demand.
+  - agents-sdk
+  - archify
+  - better-icons
+  - brainstorming
+  - cf-cli
+  - cloudflare
+  - cloudflare-one
+  - cloudflare-one-migrations
+  - dispatching-parallel-agents
+  - doc-coauthoring
+  - drawio
+  - durable-objects
+  - error-discovery
+  - finishing-a-development-branch
+  - frontend-design
+  - humanizer
+  - improve-codebase-architecture
+  - k8s-network-troubleshooting
+  - k8s-storage-troubleshooting
+  - k8s-workload-troubleshooting
+  - loki
+  - mintlify
+  - opentofu
+  - openui
+  - prometheus-label-strategy
+  - promql
+  - receiving-code-review
+  - sandbox-migrate-to-next
+  - sandbox-next
+  - sandbox-stable
+  - stop-slop
+  - systematic-debugging
+  - test-driven-development
+  - ui-ux-pro-max
+  - unslop
+  - using-git-worktrees
+  - verification-before-completion
+  - web-perf
+  - wrangler
+  - write-content
+  - write-module
+  - writing-plans
+  - writing-skills
 agentics_skills_repos:
   - {name: anthropics-skills, url: "https://github.com/anthropics/skills.git"}
   - {name: archify, url: "https://github.com/tt-a1i/archify.git"}
   - {name: better-icons, url: "https://github.com/better-auth/better-icons.git"}
   - {name: chrome-agent, url: "https://github.com/sderosiaux/chrome-agent.git"}
   - {name: cloudflare-skills, url: "https://github.com/cloudflare/skills.git"}
+  - {name: drawio, url: "https://github.com/jgraph/drawio-mcp.git"}
+  - {name: evals, url: "https://github.com/ai-evals-course/evals-skills.git"}
+  - {name: forge, url: "https://github.com/ansible-community/ai-forge.git"}
+  - {name: grafana, url: "https://github.com/grafana/skills.git"}
   - {name: hallmark, url: "https://github.com/Nutlope/hallmark.git"}
   - {name: humanizer, url: "https://github.com/blader/humanizer.git"}
   - {name: impeccable, url: "https://github.com/pbakaus/impeccable.git"}
+  - {name: kubernetes, url: "https://github.com/k8s-servant/k8s-skills.git"}
+  - {name: llmapps, url: "https://github.com/Shubhamsaboo/awesome-llm-apps.git"}
   - {name: mattpocock-skills, url: "https://github.com/mattpocock/skills.git"}
   - {name: mintlify, url: "https://github.com/mintlify/docs.git"}
+  - {name: oakoss, url: "https://github.com/oakoss/agent-skills.git"}
   - {name: openai-skills, url: "https://github.com/openai/skills.git"}
   - {name: stop-slop, url: "https://github.com/hardikpandya/stop-slop.git"}
   - {name: superpowers, url: "https://github.com/obra/superpowers.git"}
@@ -66,56 +117,28 @@ agentics_skills_repos:
   - {name: unslop, url: "https://github.com/theclaymethod/unslop.git"}
 # Published skills: SOURCE (relative to the vendor folder) and NAME under ~/.agents/skills.
 agentics_skills_links:
-  - {source: anthropics-skills/skills/frontend-design, name: frontend-design}
   - {source: anthropics-skills/skills/skill-creator, name: skill-creator}
-  - {source: archify/archify, name: archify}
-  - {source: better-icons/skills, name: better-icons}
   - {source: chrome-agent/skills/scrape-structured-data, name: scrape-structured-data}
-  - {source: cloudflare-skills/skills/agents-sdk, name: agents-sdk}
   - {source: cloudflare-skills/skills/basin, name: basin}
-  - {source: cloudflare-skills/skills/cf-cli, name: cf-cli}
-  - {source: cloudflare-skills/skills/cloudflare, name: cloudflare}
   - {source: cloudflare-skills/skills/cloudflare-email-service, name: cloudflare-email-service}
-  - {source: cloudflare-skills/skills/cloudflare-one, name: cloudflare-one}
-  - {source: cloudflare-skills/skills/cloudflare-one-migrations, name: cloudflare-one-migrations}
-  - {source: cloudflare-skills/skills/durable-objects, name: durable-objects}
   - {source: cloudflare-skills/skills/gateway-workers, name: gateway-workers}
   - {source: cloudflare-skills/skills/k2, name: k2}
   - {source: cloudflare-skills/skills/nextjs-on-cloudflare, name: nextjs-on-cloudflare}
-  - {source: cloudflare-skills/skills/sandbox-migrate-to-next, name: sandbox-migrate-to-next}
-  - {source: cloudflare-skills/skills/sandbox-next, name: sandbox-next}
-  - {source: cloudflare-skills/skills/sandbox-stable, name: sandbox-stable}
   - {source: cloudflare-skills/skills/turnstile-spin, name: turnstile-spin}
-  - {source: cloudflare-skills/skills/web-perf, name: web-perf}
   - {source: cloudflare-skills/skills/workers-best-practices, name: workers-best-practices}
   - {source: cloudflare-skills/skills/workers-profiling, name: workers-profiling}
-  - {source: cloudflare-skills/skills/wrangler, name: wrangler}
+  - {source: evals/skills/write-code-eval, name: write-code-eval}
   - {source: hallmark/skills/hallmark, name: hallmark}
-  - {source: humanizer, name: humanizer}
   - {source: impeccable/.agents/skills/impeccable, name: impeccable}
+  - {source: llmapps/agent_skills/commit-archaeologist, name: commit-archaeologist}
   - {source: mattpocock-skills/skills/engineering/research, name: research}
   - {source: mattpocock-skills/skills/productivity/grill-me, name: grill-me}
   - {source: mattpocock-skills/skills/productivity/grilling, name: grilling} # grill-me loads it
   - {source: mattpocock-skills/skills/productivity/handoff, name: handoff}
   - {source: mattpocock-skills/skills/productivity/teach, name: teach}
-  - {source: mintlify/agent-context/context/skills/mintlify, name: mintlify}
   - {source: openai-skills/skills/.curated/gh-address-comments, name: gh-address-comments}
   - {source: openai-skills/skills/.curated/gh-fix-ci, name: gh-fix-ci}
-  - {source: stop-slop, name: stop-slop}
-  - {source: superpowers/skills/brainstorming, name: brainstorming}
-  - {source: superpowers/skills/dispatching-parallel-agents, name: dispatching-parallel-agents}
   - {source: superpowers/skills/executing-plans, name: executing-plans}
-  - {source: superpowers/skills/finishing-a-development-branch, name: finishing-a-development-branch}
-  - {source: superpowers/skills/receiving-code-review, name: receiving-code-review}
   - {source: superpowers/skills/requesting-code-review, name: requesting-code-review}
   - {source: superpowers/skills/subagent-driven-development, name: subagent-driven-development}
-  - {source: superpowers/skills/systematic-debugging, name: systematic-debugging}
-  - {source: superpowers/skills/test-driven-development, name: test-driven-development}
-  - {source: superpowers/skills/using-git-worktrees, name: using-git-worktrees}
   - {source: superpowers/skills/using-superpowers, name: using-superpowers}
-  - {source: superpowers/skills/verification-before-completion, name: verification-before-completion}
-  - {source: superpowers/skills/writing-plans, name: writing-plans}
-  - {source: superpowers/skills/writing-skills, name: writing-skills}
-  - {source: thesysdev-skills/skills/openui, name: openui}
-  - {source: ui-ux-pro-max-skill/.claude/skills/ui-ux-pro-max, name: ui-ux-pro-max}
-  - {source: unslop, name: unslop}
