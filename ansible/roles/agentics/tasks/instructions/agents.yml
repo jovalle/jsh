@@ -1,0 +1,34 @@
+---
+# A real ~/.copilot/agents folder can hold agents made outside VS Code.
+- name: Copilot uses synced VS Code agents
+  vars:
+    agentics_agents: "{{ agentics_home }}/.copilot/agents"
+    agentics_vscode_storage: "{{ agentics_vscode_prompts | dirname }}/globalStorage/state.vscdb"
+  when:
+    - (agentics_home ~ '/.copilot') is directory
+    - agentics_vscode_prompts is directory
+  block:
+    - name: notice
+      ansible.builtin.debug:
+        msg: >-
+          ~/.copilot/agents is a separate directory. Back it up and move it aside
+          to let jsh link the synced VS Code agents.
+      when: agentics_agents is directory and agentics_agents is not link
+
+    - name: Copilot custom agents are linked
+      ansible.builtin.include_role:
+        name: link
+      vars:
+        link_items:
+          - src: "{{ agentics_vscode_prompts }}"
+            dest: "{{ agentics_agents }}"
+      when: agentics_agents is link or agentics_agents is not directory
+
+    # VS Code proposes moving the synced agents onto themselves through this link.
+    - name: Copilot User Data migrations are ignored for linked agents
+      vscode:
+        path: "{{ agentics_vscode_storage }}"
+        ignore_migration: agent-host-copilotcli:user:userData
+      when:
+        - agentics_agents is link or agentics_agents is not directory
+        - agentics_vscode_storage is file

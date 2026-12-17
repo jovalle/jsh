@@ -8363,6 +8363,69 @@ exec /usr/bin/stat "$@"
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue((self.home / "dir").is_dir())
 
+    def test_agentics_ignores_user_data_migration_only_for_linked_agents(self):
+        prompts = self.home / "Library/Application Support/Code/User/prompts"
+        prompts.mkdir(parents=True)
+        agents = self.home / ".copilot/agents"
+        agents.parent.mkdir()
+        database = prompts.parent / "globalStorage/state.vscdb"
+        database.parent.mkdir()
+        key = "chat.customizationMigration.ignoredGroups"
+        group = "agent-host-copilotcli:user:userData"
+        marker = "__$__targetStorageMarker"
+        existing = {"groupKeys": ["other"], "extra": True}
+        with sqlite3.connect(database) as db:
+            db.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
+            db.execute("INSERT INTO ItemTable VALUES (?, ?)", (key, json.dumps(existing)))
+            db.execute("INSERT INTO ItemTable VALUES (?, ?)", (marker, '{"other":0}'))
+
+        def run(*args):
+            result, events = self.personalization_play(
+                "agentics", {}, *args, tasks_from="instructions/agents.yml"
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return events
+
+        before = database.read_bytes()
+        label = "Copilot User Data migrations are ignored for linked agents"
+        self.assertIn(["item", "changed", label], run("--check"))
+        self.assertFalse(agents.is_symlink())
+        self.assertEqual(database.read_bytes(), before)
+        self.assertIn(["item", "changed", label], run())
+        self.assertEqual(agents.readlink(), prompts)
+        with sqlite3.connect(database) as db:
+            rows = dict(db.execute("SELECT key, value FROM ItemTable"))
+        self.assertEqual(json.loads(rows[key]), existing | {"groupKeys": ["other", group]})
+        self.assertEqual(json.loads(rows[marker]), {"other": 0, key: 1})
+        after = database.read_bytes()
+        self.assertIn(["item", "ok", label], run())
+        self.assertEqual(database.read_bytes(), after)
+
+    def test_agentics_leaves_independent_copilot_agents_alone(self):
+        config = self.home / "config"
+        user = config / "Code/User"
+        (user / "prompts").mkdir(parents=True)
+        database = user / "globalStorage/state.vscdb"
+        database.parent.mkdir()
+        database.touch()
+        agents = self.home / ".copilot/agents"
+        agents.mkdir(parents=True)
+        result, events = self.personalization_play(
+            "agentics", {}, tasks_from="instructions/agents.yml",
+            JSH_PLATFORM="debian", XDG_CONFIG_HOME=str(config),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            [
+                "item", "notice",
+                "~/.copilot/agents is a separate directory. Back it up and move it aside "
+                "to let jsh link the synced VS Code agents.",
+            ],
+            events,
+        )
+        self.assertFalse(agents.is_symlink())
+        self.assertEqual(database.read_bytes(), b"")
+
     def test_agentics_skills_read_the_first_local_skill_list(self):
         source = self.home / "custom skill"
         source.mkdir()
