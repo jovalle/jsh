@@ -108,7 +108,9 @@ _j_lock_release() {
 }
 
 _j_now() {
-  printf '%s' "$((${EPOCHSECONDS:-$(command date +%s)} / 3600))"
+  # Fractional hours keep existing integer-hour records readable.
+  local seconds=${EPOCHSECONDS:-$(command date +%s)}
+  printf '%d.%06d' "$((seconds / 3600))" "$((seconds % 3600 * 1000000 / 3600))"
 }
 
 _j_add() {
@@ -252,7 +254,8 @@ _j_query() {
       score = 0
       if (NF == 3) {
         hours = now > $3 ? now - $3 : 0
-        score = $2 * (decay ^ hours)
+        # Diminishing returns keep lifetime visit counts from dominating recency.
+        score = (1 + log($2 > 0 ? $2 : 1)) * (decay ^ hours)
         if (score < min) next
       }
       seen[$1] = 1

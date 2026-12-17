@@ -540,6 +540,18 @@ exit "__DOLLAR__status"
             j pick PROJECT && [[ $PWD == "$HOME/Projects" ]] || exit 7
         """)
 
+    def test_navigation_uses_recent_visits_within_the_hour_and_discounts_old_counts(self):
+        for name in ("alpha", "alpine", "alto"):
+            (self.home / name).mkdir()
+        self.each_shell(r"""
+            J_DATA="$HOME/recent-${BASH_VERSION:-zsh}"
+            _j_now() { printf '500000.5'; }
+            jsh::choose() { printf '%s\n' "$2"; }
+            printf '%s|%s|%s\n' "$HOME/alpha" 2 500000.5 "$HOME/alpine" 2 500000.4 \
+                "$HOME/alto" 1000 499760 > "$J_DATA"
+            j al && [[ $PWD == "$HOME/alpha" ]] || exit 1
+        """)
+
     def test_navigation_jumps_to_a_single_fuzzy_project_without_a_chooser(self):
         (self.home / "Projects/alphabet").mkdir(parents=True)
         self.each_shell("""
