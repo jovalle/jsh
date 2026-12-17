@@ -4301,6 +4301,62 @@ EOF""",
         self.assertIn("REA registration unchecked in preview", result.stdout)
         self.assertNotIn("REA has 1 planned registration change", result.stdout)
 
+    def _run_rea_with_antigravity_link(self, *args):
+        jq = shutil.which("jq")
+        if not jq:
+            self.skipTest("jq required")
+        self.tool("jq", f'exec {shlex.quote(jq)} "$@"')
+        self.tool("node", "exit 0")
+        self.tool("npm", "exit 0")
+        self.tool("graphify", "printf 'graphify 1.0\\n'")
+        graphify = self.home / ".agents/skills/graphify"
+        graphify.mkdir(parents=True)
+        (graphify / ".graphify_version").write_text("1.0")
+        self.tool(
+            "rea",
+            'printf "%s\\n" "$*" >>"$HOME/rea.log"\n'
+            'case "$1" in\n'
+            "  --version) echo 1.0 ;;\n"
+            '  setup) echo "{\\"plannedActions\\":[]}" ;;\n'
+            "esac",
+        )
+        (self.home / ".copilot").mkdir()
+        skill = self.home / ".agents/skills/reverse-engineer-anything"
+        skill.mkdir(parents=True)
+        link = self.home / ".gemini/config/skills/reverse-engineer-anything"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(skill)
+        result = subprocess.run(
+            ["bash", str(ROOT / "ansible/roles/agentics/files/rea.sh"), *args],
+            env=self.env | {"JSH_PHASE": "update"},
+            cwd=self.home,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("! REA has 1 planned registration change", result.stdout)
+        calls = (self.home / "rea.log").read_text().splitlines()
+        return link, [call.split() for call in calls if call.startswith("setup --yes")]
+
+    def test_rea_takes_over_the_antigravity_skill_link_for_folder_only_clients(self):
+        link, applied = self._run_rea_with_antigravity_link()
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(len(applied), 1)
+        pairs = set(zip(applied[0], applied[0][1:]))
+        for pair in (
+            ("--client", "copilot_cli"),
+            ("--client", "antigravity"),
+            ("--skill-client", "shared"),
+            ("--skill-client", "antigravity"),
+        ):
+            self.assertIn(pair, pairs)
+
+    def test_rea_preview_keeps_the_antigravity_skill_link(self):
+        link, applied = self._run_rea_with_antigravity_link("--dry-run")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(applied, [])
+
     def test_rea_update_keeps_npm_output_in_the_log(self):
         self.tool("node", "exit 0")
         self.tool(
