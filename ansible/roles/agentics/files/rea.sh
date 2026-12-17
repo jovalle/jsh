@@ -200,12 +200,28 @@ sync_graphify() {
 }
 
 sync_rea() {
-  local plan planned reason
+  local plan planned reason relink=0
+  local link=${HOME}/.gemini/config/skills/reverse-engineer-anything
   jsh::step check "REA skill registration"
   local -a args=(--skill-client shared)
-  command -v opencode >/dev/null 2>&1 && args+=(--client opencode)
-  command -v codex >/dev/null 2>&1 && args+=(--client codex)
-  command -v agy >/dev/null 2>&1 && args+=(--client antigravity)
+  # Like the rest of agentics, a client's own folder shows it is installed: desktop apps such as
+  # ChatGPT's Codex and VS Code's Copilot put no command on PATH. VS Code's Copilot harness reads
+  # Copilot CLI's ~/.copilot/mcp-config.json, so copilot_cli covers both. ~/.gemini/config is
+  # REA's marker for Antigravity.
+  { command -v copilot || [[ -d ${HOME}/.copilot ]]; } >/dev/null 2>&1 && args+=(--client copilot_cli)
+  { command -v opencode || [[ -d ${XDG_CONFIG_HOME:-${HOME}/.config}/opencode ]]; } >/dev/null 2>&1 &&
+    args+=(--client opencode)
+  { command -v codex || [[ -d ${HOME}/.codex ]]; } >/dev/null 2>&1 && args+=(--client codex)
+  if { command -v agy || [[ -d ${HOME}/.gemini/config ]]; } >/dev/null 2>&1; then
+    args+=(--client antigravity)
+    # Antigravity skips ~/.agents/skills, so REA keeps its own copy there. The skills area's link
+    # to the shared copy leaves it unmanaged and blocks setup, so it is replaced once.
+    if [[ -L ${link} && $(readlink -- "${link}") == "${SKILLS}/reverse-engineer-anything" ]]; then
+      relink=1
+    else
+      args+=(--skill-client antigravity)
+    fi
+  fi
   if ! command -v rea >/dev/null 2>&1; then
     if [[ ${JSH_DRY_RUN:-0} == 1 ]]; then
       jsh::info "REA registration unchecked in preview"
@@ -220,12 +236,17 @@ sync_rea() {
     return 1
   fi
   planned=$(jq '.plannedActions | length' <<<"${plan}")
+  [[ ${relink} == 0 ]] || planned=$((${planned:-0} + 1))
   if [[ ${planned} == 0 ]]; then
     jsh::ok "REA skill registration is current"
     return
   fi
   reason="REA has ${planned} planned registration change"
   [[ ${planned} == 1 ]] || reason+=s
+  if [[ ${relink} == 1 ]]; then
+    jsh::run rm -- "${link}"
+    args+=(--skill-client antigravity)
+  fi
   jsh::task 'Installing skill reverse-engineer-anything' rea setup --yes "${args[@]}"
   jsh::changed "REA registrations updated" "${reason}"
 }
