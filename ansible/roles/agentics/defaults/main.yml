@@ -91,6 +91,78 @@ agentics_skills_bundled:
   - write-module
   - writing-plans
   - writing-skills
+# Companions used by the adapters, relative to each upstream SKILL.md. A trailing / requires a directory.
+agentics_skills_resources:
+  archify:
+    - bin/archify.mjs
+    - examples/web-app.architecture.json
+    - references/authoring-defaults.md
+    - references/explainer-authoring.md
+    - references/pr-review.md
+    - references/repository-authoring.md
+    - references/story-authoring.md
+    - schemas/architecture.schema.json
+  brainstorming:
+    - builder-check-prompt.md
+    - visual-companion.md
+  drawio:
+    - scripts/find-shapes.js
+    - scripts/mermaid-to-drawio.js
+  durable-objects:
+    - references/rules.md
+    - references/testing.md
+    - references/workers.md
+  error-discovery:
+    - review-loop.md
+  frontend-design:
+    - LICENSE.txt
+  mintlify:
+    - reference/api-docs.md
+    - reference/cli.md
+    - reference/components.md
+    - reference/configuration.md
+    - reference/navigation.md
+    - reference/product-context.md
+    - reference/writing.md
+  opentofu:
+    - references/
+  openui:
+    - references/component-library.md
+    - references/existing-app.md
+    - references/models-and-credits.md
+    - references/quickstart.md
+    - references/reliability.md
+  promql:
+    - references/patterns.md
+  stop-slop:
+    - references/examples.md
+    - references/phrases.md
+    - references/structures.md
+  systematic-debugging:
+    - condition-based-waiting.md
+    - defense-in-depth.md
+    - root-cause-tracing.md
+  test-driven-development:
+    - writing-good-tests.md
+  ui-ux-pro-max:
+    - data/
+    - references/pro-rules.md
+    - references/quick-reference.md
+    - scripts/search.py
+  unslop:
+    - presets/crisp-human.md
+    - presets/expert-human.md
+    - presets/story-lean.md
+    - presets/warm-human.md
+    - references/commands/cleanup.md
+    - references/commands/contribute.md
+    - references/commands/mimic.md
+    - references/commands/rewrite.md
+    - references/commands/teach.md
+    - references/core-contract.md
+    - references/rubric.md
+  write-module:
+    - reference.md
 agentics_skills_repos:
   - {name: anthropics-skills, url: "https://github.com/anthropics/skills.git"}
   - {name: archify, url: "https://github.com/tt-a1i/archify.git"}

@@ -148,6 +148,17 @@
   check_mode: false
   when: (agentics_skills_home ~ '/.agents/skills') is directory
 
+- name: Bundled skill references are checked
+  ansible.builtin.set_fact:
+    agentics_skills_issues: >-
+      {{ agentics_skills_own | skill_reference_issues(agentics_skills_vendor,
+         agentics_skills_resources, ansible_check_mode) }}
+
+- name: notice
+  ansible.builtin.debug:
+    msg: "Skill {{ item }}"
+  loop: "{{ agentics_skills_issues }}"
+
 - name: notice
   ansible.builtin.debug:
     msg: "Skill {{ item.split('\t', 1)[1] }}"
@@ -159,5 +170,6 @@
       {{ agentics_skills_check.stdout_lines | select('match', 'count\t') | first | regex_replace('^count\t', '') }}
       skills load from ~/.agents/skills
   when:
+    - agentics_skills_issues | length == 0
     - agentics_skills_check.stdout_lines is defined
     - agentics_skills_check.stdout_lines | select('match', 'bad\t') | list | length == 0

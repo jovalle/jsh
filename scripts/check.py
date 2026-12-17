@@ -8380,6 +8380,72 @@ exec /usr/bin/stat "$@"
         self.assertEqual(target.readlink(), source)
         self.assertIn(["item", "changed", str(target)], events)
 
+    def test_agentics_checks_upstream_skill_references(self):
+        vendor = self.home / "vendor copies"
+        variables = json.dumps(
+            {
+                "jsh_root": str(ROOT),
+                "agentics_skills_repos": [],
+                "agentics_skills_links": [],
+                "agentics_skills_bundled": [
+                    "promql", "humanizer", "mintlify", "improve-codebase-architecture", "quality-gates"
+                ],
+                "agentics_skills_local_lists": [],
+            }
+        )
+
+        def check(*args):
+            result, events = self.run_play(
+                "    - name: agentics\n"
+                "      ansible.builtin.include_role: {name: agentics, tasks_from: skills/main.yml}\n",
+                "-e", variables, *args,
+                ANSIBLE_ROLES_PATH=str(ROOT / "ansible/roles"),
+                JSH_VENDOR=str(vendor),
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return [event[1:] for event in events if event[0] == "item"]
+
+        def guide(path, name):
+            folder = vendor / "skills" / path
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Sample guide\n---\n")
+            return folder
+
+        promql = "grafana/skills/grafana-core/promql"
+        engineering = "mattpocock-skills/skills/engineering"
+        folder = guide(promql, "promql")
+        humanizer = guide("humanizer", "renamed")
+        guide(f"{engineering}/improve-codebase-architecture", "improve-codebase-architecture")
+        items = check("--check")
+        self.assertFalse((self.home / ".agents").exists())
+        self.assertCountEqual(
+            [msg for kind, msg in items if kind == "notice"],
+            [
+                f"Skill promql missing upstream resource {promql}/references/patterns.md",
+                "Skill humanizer upstream humanizer/SKILL.md: expected name humanizer",
+                f"Skill improve-codebase-architecture upstream {engineering}/codebase-design/SKILL.md: missing guide",
+            ],
+        )
+
+        (humanizer / "SKILL.md").write_text("---\nname: humanizer\n---\ndescription: outside frontmatter\n")
+        items = check()
+        mintlify = "mintlify/agent-context/context/skills/mintlify"
+        self.assertIn(["notice", f"Skill mintlify upstream {mintlify}/SKILL.md: missing guide"], items)
+        self.assertIn(["notice", "Skill humanizer upstream humanizer/SKILL.md: missing frontmatter description"], items)
+        self.assertNotIn(["ok", "5 skills load from ~/.agents/skills"], items)
+        self.assertFalse((folder / "references").exists())
+        guide("humanizer", "humanizer")
+        guide(f"{engineering}/codebase-design", "codebase-design")
+        (folder / "references").mkdir()
+        (folder / "references/patterns.md").write_text("Patterns\n")
+        reference = guide(mintlify, "mintlify") / "reference"
+        reference.mkdir()
+        for topic in ("api-docs", "cli", "components", "configuration", "navigation", "product-context", "writing"):
+            (reference / f"{topic}.md").write_text("Guide\n")
+        items = check()
+        self.assertIn(["ok", "5 skills load from ~/.agents/skills"], items)
+        self.assertFalse([item for item in items if item[0] in ("notice", "added", "changed")], items)
+
     def test_no_ai_role_references(self):
         tracked = subprocess.run(
             [
