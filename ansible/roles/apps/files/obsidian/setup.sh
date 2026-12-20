@@ -23,6 +23,7 @@ git check-ref-format --branch "${branch}" >/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false GCM_INTERACTIVE=Never
 
 obsidian::checkout() {
+  local add=(submodule add)
   if [[ ! -e ${parent} && ! -L ${parent} ]]; then
     jsh::internet 'Obsidian parent checkout' || return 2
     if [[ ${JSH_DRY_RUN} == 1 ]]; then
@@ -72,6 +73,23 @@ obsidian::checkout() {
       jsh::fail 'Obsidian submodule add would stage existing .gitmodules edits'
       return 1
     fi
+    local module
+    module=$(git -C "${parent}" rev-parse --path-format=absolute --git-path modules/notes) || return 1
+    if [[ -e ${module} || -L ${module} ]]; then
+      # Git keeps this repository after git rm. Its configured worktree is missing.
+      local retained=(git --git-dir="${module}" --work-tree="${parent}/notes")
+      local head
+      if [[ -L ${module} ]] || ! origin=$("${retained[@]}" config --local --get remote.origin.url) ||
+        [[ ${origin%.git} != "${repo%.git}" || $("${retained[@]}" branch --show-current) != "${branch}" ]] ||
+        ! head=$("${retained[@]}" rev-parse --verify HEAD) ||
+        [[ ${head} != "$("${retained[@]}" rev-parse --verify "refs/remotes/origin/${branch}")" ]] ||
+        ! "${retained[@]}" diff --cached --quiet HEAD ||
+        git -C "${parent}" check-ignore -q notes; then
+        jsh::fail 'Cannot safely reuse the retained Obsidian notes repository'
+        return 1
+      fi
+      add+=(--force)
+    fi
   elif [[ -e ${parent} || -L ${parent} ]]; then
     jsh::fail 'The Obsidian parent path is not a directory'
     return 1
@@ -79,7 +97,7 @@ obsidian::checkout() {
   jsh::internet 'Obsidian notes submodule' || return 2
   if [[ ${JSH_DRY_RUN} != 1 ]]; then
     jsh::task 'Adding the Obsidian notes submodule' \
-      git -C "${parent}" submodule add --branch "${branch}" -- "${repo}" notes || return 1
+      git -C "${parent}" "${add[@]}" --branch "${branch}" -- "${repo}" notes || return 1
     obsidian::tracking || return 1
   fi
   jsh::added 'Obsidian notes submodule added' 'Obsidian notes submodule is missing'

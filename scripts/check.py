@@ -6194,6 +6194,17 @@ printf '%s  %s\n' "$digest" "$1"
         self.assertIn("checksum mismatch", failed.stdout)
         self.assertFalse((parent / "notes/notes/.obsidian").exists())
 
+        # Removing the gitlink leaves the repository in .git/modules/notes.
+        subprocess.run(["git", "-C", str(parent), "rm", "-fq", "notes"], env=env, check=True)
+        self.assertTrue((parent / ".git/modules/notes").is_dir())
+        original = config.read_text()
+        config.write_text(original.replace("example.invalid/private", "example.invalid/other"))
+        refused = run()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("Cannot safely reuse", refused.stdout)
+        self.assertFalse((parent / "notes").exists())
+        config.write_text(original)
+
         registry = self.home / "Library/Application Support/obsidian/obsidian.json"
         registry.parent.mkdir(parents=True)
         other = {"path": "/other", "open": True, "ts": 10}
