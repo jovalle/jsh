@@ -532,8 +532,9 @@ def secret(mode):
     elif mode == "edit":
         value = edit()
     elif mode == "password":
-        value = masked(label("Value"))
-        if value != masked(label("Confirm value")):
+        confirmation = label("Confirm value")
+        value = masked(label("Value").ljust(len(confirmation)))
+        if value != masked(confirmation):
             raise Problem("Values do not match")
     else:
         say(label("Value"), end="")
