@@ -72,6 +72,7 @@ __pycache__
 archive/
 bh_unicode_properties.cache
 docs/
+dotfiles/.agents/skills/visioncodex/
 dotfiles/.config/.wrangler/
 dotfiles/.config/Code/
 dotfiles/.config/colima/

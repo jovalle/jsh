@@ -49,6 +49,7 @@ agentics_skills_bundled:
   - quality-gates
   - ship
   - show-me-your-work
+  - visioncodex
   # Short local entry points load detailed upstream references from the vendor clones on demand.
   - agents-sdk
   - archify
