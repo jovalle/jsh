@@ -38,11 +38,22 @@ jsh::brew_caveats() {
       }
       return 0
     }
+    # mise describes shell activation in prose alongside backtick-quoted examples.
+    function activation(text, result, word) {
+      while (match(text, /`[^`]+`|[^[:space:]]+/)) {
+        word = substr(text, RSTART, RLENGTH)
+        result = result substr(text, 1, RSTART - 1)
+        result = result (word ~ /^(fish|bash|zsh|mise)$/ ? "`" word "`" : word)
+        text = substr(text, RSTART + RLENGTH)
+      }
+      return result text
+    }
     function flush(line) {
       line = para
       para = ""; lead = 0; values = 0
       if (line == "") return
       if (!mentions(line, pkg)) line = pkg ": " line
+      if (pkg == "mise") line = activation(line)
       if (!(line in seen)) { seen[line] = 1; out[++total] = line }
     }
     BEGIN {
