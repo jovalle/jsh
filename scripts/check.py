@@ -1876,6 +1876,68 @@ esac""",
         self.assertEqual(len(calls), 5)
         self.assertTrue(all("--quiet" in call for call in calls), calls)
 
+    def test_git_ssh_routes_each_github_remote_by_owner(self):
+        (self.home / ".jsh").symlink_to(ROOT)
+        self.env["GIT_ALLOW_PROTOCOL"] = "ssh"
+        (self.home / ".gitconfig").write_text(
+            '[core]\n  sshCommand = ~/.jsh/lib/git/ssh.sh sampleowner ~/.ssh/sampleowner\n'
+            '[url "git@github.com:sampleowner/"]\n  insteadOf = https://github.com/sampleowner/\n'
+        )
+        self.tool(
+            "ssh",
+            """printf '%s\\n' "$@" > "$HOME/ssh-args"
+case "$*" in
+  *git-upload-pack*) exec git upload-pack "$HOME/remote" ;;
+  *git-receive-pack*) exec git receive-pack "$HOME/remote" ;;
+esac""",
+        )
+        repo = self.home / "repo"
+
+        def git(*args):
+            result = subprocess.run(
+                ["git", *args], env=self.env, cwd=repo, capture_output=True, text=True, timeout=10
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        repo.mkdir()
+        git("init", "-q")
+        git("init", "--bare", "-q", str(self.home / "remote"))
+        git("clone", "--quiet", "https://github.com/sampleowner/project.git", "fresh")
+        self.assertIn(str(self.home / ".ssh/sampleowner"), (self.home / "ssh-args").read_text())
+        git("remote", "add", "origin", "https://github.com/sampleowner/project.git")
+        git("remote", "add", "upstream", "git@github.com:other/project.git")
+        for remote, routed in (
+            ("origin", True),
+            ("upstream", False),
+            ("git@github.com:sampleowner/project.git", True),
+            ("ssh://git@github.com/SampleOwner/project.git", True),
+            ("git@github.com:sampleowner-fork/project.git", False),
+            ("git@github.com.example.org:sampleowner/project.git", False),
+            ("git@gitlab.com:sampleowner/project.git", False),
+        ):
+            with self.subTest(remote=remote):
+                git("ls-remote", remote)
+                args = (self.home / "ssh-args").read_text().splitlines()
+                if routed:
+                    self.assertIn(str(self.home / ".ssh/sampleowner"), args)
+                    self.assertIn("IdentitiesOnly=yes", args)
+                    self.assertIn("/dev/null", args)
+                    self.assertEqual(args[-2], "git@github.com")
+                else:
+                    self.assertNotIn("-i", args)
+                    self.assertNotIn("-F", args)
+        git(
+            "-c", "user.name=Test", "-c", "user.email=test@example.org",
+            "commit", "--allow-empty", "-m", "test",
+        )
+        git("push", "--dry-run", "origin", "HEAD:refs/heads/main")
+        args = (self.home / "ssh-args").read_text().splitlines()
+        self.assertIn(str(self.home / ".ssh/sampleowner"), args)
+        self.assertEqual(args[-1], "git-receive-pack 'sampleowner/project.git'")
+        git("config", "core.sshCommand", "ssh -i explicit")
+        git("ls-remote", "origin")
+        self.assertIn("explicit", (self.home / "ssh-args").read_text().splitlines())
+
     def test_git_get_uses_matching_profile_key(self):
         profiles = self.home / "profiles.json"
         profiles.write_text(

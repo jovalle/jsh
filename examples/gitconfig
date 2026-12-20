@@ -6,6 +6,12 @@
   symlinks = true
   # jsh's global hooks reject Co-authored-by trailers, then run each repository's .git/hooks.
   hooksPath = ~/.jsh/lib/git/hooks
+  # Optional second GitHub account. Uncomment these three lines together and
+  # replace OWNER with its login and KEY with its key filename. Local Git
+  # profiles still take precedence. This does not change commit authorship.
+  # sshCommand = ~/.jsh/lib/git/ssh.sh OWNER ~/.ssh/KEY
+# [url "git@github.com:OWNER/"]
+#   insteadOf = https://github.com/OWNER/
 [color]
   ui = auto
 [color "branch"]
