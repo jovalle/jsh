@@ -12,6 +12,15 @@ role replaces the copies.
   descriptions, merge messages, or GitHub comments, reviews and replies. Use neutral, task-based
   names instead.
 
+## Private identities
+
+- Keep private account names, aliases, emails, key filenames and links between accounts out of
+  other projects, messages, logs, screenshots and public history. Never repeat a private identifier
+  when reporting a match. Refer to the private profile by its role.
+- Use fictional identities and example domains for tests, docs and configuration examples. Keep
+  real mappings in ignored local configuration. Check the staged changes, commit metadata and
+  outgoing history for private identifiers before sharing. Stop if the check fails.
+
 ## Naming
 
 - Commands read like speech: verb then noun as separate words, e.g. `just set vault`, never

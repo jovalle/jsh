@@ -12,6 +12,10 @@
   # sshCommand = ~/.jsh/lib/git/ssh.sh OWNER ~/.ssh/KEY
 # [url "git@github.com:OWNER/"]
 #   insteadOf = https://github.com/OWNER/
+# Optional privacy checks. Set PROFILE to the private profile's local name
+# in your global configuration. The hook reads its login from local/git.json.
+# [jsh]
+#   privateProfile = PROFILE
 [color]
   ui = auto
 [color "branch"]

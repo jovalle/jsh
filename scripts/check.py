@@ -2157,6 +2157,56 @@ esac""",
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
         self.assertFalse(missing.parent.exists())
 
+    def test_global_hooks_check_private_profiles_without_echoing_matches(self):
+        repo, remote = self.home / "repo", self.home / "remote.git"
+        repo.mkdir()
+
+        def git(*args, check=True):
+            return subprocess.run(
+                ["git", *args], cwd=repo, env=self.env, check=check,
+                capture_output=True, text=True, timeout=20,
+            )
+
+        def blocked(*args):
+            result = git(*args, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("privacy check", result.stderr)
+            self.assertNotIn("fictionalowner", (result.stdout + result.stderr).lower())
+
+        git("init", "-q", "--bare", str(remote))
+        git("init", "-q", "-b", "main")
+        git("config", "user.name", "Example")
+        git("config", "user.email", "example@example.org")
+        git("config", "core.hooksPath", str(ROOT / "lib/git/hooks"))
+        git("config", "--global", "jsh.privateProfile", "personal")
+        blocked("commit", "--allow-empty", "-m", "missing profile")
+        profiles = self.home / ".jsh/local/git.json"
+        profiles.parent.mkdir(parents=True)
+        profiles.write_text(json.dumps({"profiles": {"personal": {"user": "FictionalOwner"}}}))
+        git("remote", "add", "origin", "git@github.com:fictionalowner-extra/project.git")
+        path = repo / "data"
+        path.write_bytes(b"x" * 65533 + b"FICTIONALowner")
+        git("add", "data")
+        path.write_text("clean")
+        blocked("commit", "-m", "check staged data")
+        git("add", "data")
+        blocked("commit", "-m", "private fictionalOWNER")
+        git("mv", "data", "FictionalOwner.txt")
+        blocked("commit", "-m", "check filenames")
+        git("mv", "FictionalOwner.txt", "data")
+        git("commit", "-qm", "clean")
+        hook = repo / ".git/hooks/pre-push"
+        hook.write_text('#!/bin/sh\ncat > "$HOME/pushed"\n')
+        hook.chmod(0o755)
+        git("push", "-q", str(remote), "main")
+        self.assertIn("refs/heads/main", (self.home / "pushed").read_text())
+        git("remote", "set-url", "origin", "git@github.com:fictionalowner/project.git")
+        path.write_text("FictionalOwner")
+        git("commit", "-qam", "local example")
+        path.write_text("clean")
+        git("commit", "-qam", "clean again")
+        blocked("push", "-q", str(remote), "main")
+
     def test_global_hooks_reject_coauthor_trailers_and_run_repository_hooks(self):
         repo, remote = self.home / "repo", self.home / "remote.git"
         subprocess.run(["git", "init", "-q", "--bare", str(remote)], env=self.env, check=True)

@@ -3,6 +3,24 @@
 
 hook=${0##*/}
 case ${hook} in
+  pre-commit | pre-merge-commit | commit-msg | pre-push)
+    if profile=$(git config --global --get jsh.privateProfile); then
+      checker=$(dirname "$0")/../privacy.py
+      if [ "${hook}" = pre-push ]; then
+        # Preserve the complete list of ref updates for downstream hooks.
+        refs=$(mktemp) || exit
+        trap 'rm -f -- "$refs"' EXIT
+        cat >"$refs" || exit
+        python3 "$checker" "$profile" "$hook" "$@" <"$refs" || exit 1
+        exec <"$refs"
+        rm -f -- "$refs"
+      else
+        python3 "$checker" "$profile" "$hook" "$@" || exit 1
+      fi
+    fi
+    ;;
+esac
+case ${hook} in
   pre-commit | pre-merge-commit)
     # Count renames as a deletion and an addition so moving drafts out stays possible.
     if ! git diff --cached --quiet --no-ext-diff --no-renames --diff-filter=d -- \
