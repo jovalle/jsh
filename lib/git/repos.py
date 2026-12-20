@@ -1,6 +1,6 @@
 """Summarizes every Git repository below a directory, one line each, for `git status` outside one.
 
-Usage: repos.py COLOR [-R] [-l] [DIR]. COLOR is "true" for color; JSH_GIT_BIN names the real git.
+Usage: repos.py COLOR [-R] [-l] [--sort KEY] [--reverse] [DIR]. JSH_GIT_BIN names the real git.
 With -l, each repository with changes also lists its files the way status.py condenses them.
 Without DIR, a directory holding no repositories falls back to $GIT_BASE (default ~/Projects).
 Rows use the prompt's git symbols and colors, and shrink to fit the terminal like the prompt does.
@@ -12,18 +12,27 @@ With OPTIONS, lists each repository's `git branch --list OPTIONS`; it never crea
 Inside a work tree without OPTIONS, prints its `git branch` naming a detached HEAD that way.
 """
 
+import argparse
 import concurrent.futures
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 SKIP = {"node_modules"}
 SGR = re.compile(r"\033\[[0-9;]*m")
-USAGE = "usage: git status [-R] [-l] [DIR]   (outside a repository)"
+SORTS = {
+    "changed": "activity",
+    "commit": "commit",
+    "name": "project",
+    "branch": "branch",
+    "changes": "changes",
+}
 SECTIONS = (
     "Changes to be committed:",
     "Changes not staged for commit:",
@@ -33,7 +42,6 @@ SECTIONS = (
 GAP = "  "
 INDENT = "  "
 NAME_MIN = 6
-BRANCH_MIN = 4
 BRANCH_MAX = 24
 REF_MAX = 40
 DEFAULT_BRANCHES = ("main", "master")
@@ -66,13 +74,15 @@ HEADS = {
     "commit": ("commit", "modified"),
     "error": ("", "error"),
 }
-# Status columns after the name and branch, in prompt order: (key, symbol, color).
+# Status columns: key, heading, compact heading, color.
 MARKS = (
-    ("stash", "*", "clean"),
-    ("conflicted", "~", "error"),
-    ("staged", "+", "modified"),
-    ("unstaged", "!", "modified"),
-    ("untracked", "?", "untracked"),
+    ("behind", "Behind", "Bhd", "clean"),
+    ("ahead", "Ahead", "Ahd", "clean"),
+    ("stash", "Stash", "Stsh", "clean"),
+    ("conflicted", "Conflicts", "Conf", "error"),
+    ("staged", "Staged", "Stg", "modified"),
+    ("unstaged", "Modified", "Mod", "modified"),
+    ("untracked", "New", "New", "untracked"),
 )
 
 
@@ -108,17 +118,18 @@ def find(root, recursive):
 
 def git_output(git, repo, *args):
     return subprocess.run(
-        [git, "-C", str(repo), *args], capture_output=True, text=True, check=False
+        [git, "-C", str(repo), *args], capture_output=True, text=True, errors="surrogateescape"
     )
 
 
 def parse(text) -> dict[str, Any]:
-    """Returns the summary dict for `git status --porcelain=v2 --branch --show-stash` output."""
-    info: dict[str, Any] = dict.fromkeys(("ahead", "behind") + tuple(key for key, _, _ in MARKS), 0)
-    info.update(branch="", state="", kind="branch")
+    """Parse NUL-separated porcelain v2, retaining one path per changed entry."""
+    info: dict[str, Any] = dict.fromkeys((key for key, *_ in MARKS), 0)
+    info.update(branch="", state="", kind="branch", paths=[], commit=0, changed=0)
     oid = ""
-    for line in text.splitlines():
-        words = line.split(" ")
+    records = iter(text.split("\0"))
+    for line in records:
+        words = line.split(" ", 3)
         if line.startswith("# branch.oid "):
             oid = words[2]
         elif line.startswith("# branch.head "):
@@ -132,6 +143,12 @@ def parse(text) -> dict[str, Any]:
             info["unstaged"] += words[1][1] != "."
         elif words[0] in ("u", "?"):
             info["conflicted" if words[0] == "u" else "untracked"] += 1
+        fields = {"1": 8, "2": 9, "u": 10, "?": 1}.get(words[0])
+        if fields:
+            info["paths"].append(line.split(" ", fields)[-1])
+        if words[0] == "2":
+            next(records, None)  # Original path of a rename/copy.
+    info["changes"] = len(info["paths"])
     if not info["branch"] or info["branch"] == "(detached)":
         info.update(branch=oid[:7], kind="commit")
     return info
@@ -167,6 +184,20 @@ def operation(gitdir):
     return f"{label} {current}/{total}" if current.isdigit() and total.isdigit() else label
 
 
+def latest_edit(git, repo, paths):
+    """Expand collapsed untracked directories without counting ignored files."""
+    if any(path.endswith("/") for path in paths):
+        others = git_output(git, repo, "ls-files", "--others", "--exclude-standard", "-z")
+        paths = [p for p in paths if not p.endswith("/")] + others.stdout.split("\0")[:-1]
+    latest = 0
+    for path in paths:
+        try:
+            latest = max(latest, (repo / path).lstat().st_mtime)
+        except OSError:
+            continue  # Deleted or no longer accessible.
+    return latest
+
+
 def summarize(git, repo, wanted=()):
     """Returns a dict describing repo's HEAD, upstream distance, changes, state, and stashes.
 
@@ -177,6 +208,7 @@ def summarize(git, repo, wanted=()):
         repo,
         "status",
         "--porcelain=v2",
+        "-z",
         "--branch",
         "--show-stash",
         "--untracked-files=normal",
@@ -188,6 +220,9 @@ def summarize(git, repo, wanted=()):
         info.update(branch="", error=lines[0] if lines else "git status failed")
         return info
     info = parse(result.stdout)
+    stamp = git_output(git, repo, "log", "-1", "--format=%ct").stdout.strip()
+    info["commit"] = int(stamp) if stamp.isdigit() else 0
+    info["changed"] = max(info["commit"], latest_edit(git, repo, info.pop("paths")))
     if info["kind"] == "commit":
         kind, ref, _ = resolve(git, repo, list(wanted))
         if kind != "error":
@@ -229,12 +264,16 @@ def details(git, repo, color, width):
     return condensed.stdout.splitlines()
 
 
-def clean(info):
-    return not (
-        info.get("error")
-        or info["state"]
-        or any(info[key] for key in ("ahead", "behind") + tuple(key for key, _, _ in MARKS))
-    )
+def age(stamp, now):
+    if not stamp:
+        return "-"
+    seconds = max(0, int(now - stamp))
+    for days, unit in ((365, "y"), (30, "mo"), (7, "w"), (1, "d")):
+        if seconds >= days * 86400:
+            return f"{seconds // (days * 86400)}{unit}"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 60}m" if seconds >= 60 else "now"
 
 
 def tilde(path):
@@ -245,12 +284,20 @@ def tilde(path):
 
 def abbreviate(value, size):
     """Shortens value to size like the prompt: …/leaf, or …tail when the leaf is too long."""
-    if size <= 0 or len(value) <= size:
+    if size <= 0 or visible(value) <= size:
         return value
     leaf = value.rstrip("/").rpartition("/")[2]
-    if len(leaf) + 2 <= size:
+    if visible(leaf) + 2 <= size:
         return "…/" + leaf
-    return "…" + value[-(size - 1) :] if size > 1 else "…"
+    return "…" + prefix(value[::-1], size - 1)[::-1]
+
+
+def prefix(text, size):
+    for i, char in enumerate(text):
+        size -= char_width(char)
+        if size < 0:
+            return text[:i]
+    return text
 
 
 def clip(text, size):
@@ -258,11 +305,22 @@ def clip(text, size):
     if visible(text) <= size:
         return text
     plain = SGR.sub("", text)
-    return plain[: size - 1] + "…" if size > 1 else ""
+    return prefix(plain, size - 1) + "…" if size > 1 else ""
+
+
+def char_width(char):
+    if unicodedata.category(char) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
 
 
 def visible(text):
-    return len(SGR.sub("", text))
+    return sum(map(char_width, SGR.sub("", text)))
+
+
+def pad(text, width, right=False):
+    spaces = " " * (width - visible(text))
+    return spaces + text if right else text + spaces
 
 
 def mode():
@@ -278,100 +336,86 @@ def mode():
 class Table:
     """Lays out one row per repository, fitting the terminal like the prompt does."""
 
-    def __init__(self, rows, paint, icons):
+    def __init__(self, rows, paint, icons, timestamp):
         self.rows, self.paint, self.icons = rows, paint, icons
-        self.columns = ["distance", "state"] + [key for key, _, _ in MARKS]
-        self.columns = [key for key in self.columns if any(self.cell(r, key) for r in rows)]
-
-    def cell(self, row, key):
-        """Returns the painted text of one status cell."""
-        info = row[1]
-        if key == "distance":
-            text = self.icons["behind"] + str(info["behind"]) if info["behind"] else ""
-            text += self.icons["ahead"] + str(info["ahead"]) if info["ahead"] else ""
-            return self.paint(COLORS["clean"], text)
-        if key == "state":
-            return self.paint(COLORS["error"], info["state"])
-        symbol, color = next((s, c) for k, s, c in MARKS if k == key)
-        return self.paint(COLORS[color], f"{symbol}{info[key]}") if info[key] else ""
+        self.columns = [
+            (timestamp, timestamp.title(), "Age" if timestamp == "changed" else "Commit", "")
+        ]
+        if any(info["state"] for _, info in rows):
+            self.columns.append(("state", "Operation", "Op", "error"))
+        self.columns.extend(m for m in MARKS if any(info[m[0]] for _, info in rows))
+        now = time.time()
+        self.cells = []
+        for _, info in rows:
+            cells = [age(info[timestamp], now)]
+            for key, _, _, color in self.columns[1:]:
+                cells.append(paint(COLORS[color], str(info[key] or "")))
+            self.cells.append(cells)
 
     def mark(self, info):
         """Returns (icon, SGR code) for the kind of HEAD in info, as `git branch` paints it."""
         icon, color = HEADS[info.get("kind", "branch")]
         return self.icons.get(icon, ""), COLORS[color]
 
-    def fit(self, names, branches, fixed, width):
-        """Returns (icon size, name size, branch size): the widest layout within width.
-
-        The branch column is as wide as the longest branch that fits, or as wide as it can be,
-        up to BRANCH_MAX, when a longer one has to be cut. Names shorten only when even a
-        BRANCH_MIN column will not fit, and the column disappears when that is still too narrow.
-        Icons are left out (size 0) when they would not fit.
-        """
-        icon = max(len(self.mark(row[1])[0]) for row in self.rows)
-        name_size, longest = max(map(len, names)), max(map(len, branches))
-        if fixed + name_size + len(GAP) + icon + longest > width:
-            icon = 0
-        room = width - fixed - len(GAP)
-        while room - name_size < BRANCH_MIN and name_size > NAME_MIN:
-            name_size -= 1
-        room = min(room - name_size, BRANCH_MAX)
-        if room < BRANCH_MIN:
-            return 0, max(NAME_MIN, min(max(map(len, names)), width - fixed)), 0
-        fitting = max((len(b) for b in branches if len(b) <= room), default=0)
-        return icon, name_size, room if fitting < longest else fitting
-
     def lines(self, width):
-        """Returns each row's lines no wider than width, long branches in full on the next line."""
-        names = [row[0] for row in self.rows]
-        branches = [row[1]["branch"] for row in self.rows]
-        status = [[self.cell(row, key) for key in self.columns] for row in self.rows]
-        widths = [max(visible(cells[i]) for cells in status) for i in range(len(self.columns))]
-        fixed = len(INDENT) + sum(size + len(GAP) for size in widths)
-        if fixed + NAME_MIN > width:
-            # Collapsed: status cells packed with single spaces, so the name keeps more room.
-            status = [[" ".join(cell for cell in cells if cell)] for cells in status]
-            widths = [max(visible(cells[0]) for cells in status)]
-            fixed = len(INDENT) + widths[0] + len(GAP)
-        layout = self.fit(names, branches, fixed, width)
-        out = []
-        for (name, info), cells in zip(self.rows, status):
-            branch = info["branch"]
+        """Measure headers and values together, then use the same stops for every row."""
+        name_size = max(len("Project"), *(visible(name) for name, _ in self.rows))
+        icon_size = max(visible(self.mark(info)[0]) for _, info in self.rows)
+        longest = max(visible(info["branch"]) for _, info in self.rows)
+        branch_size = max(len("Branch"), min(BRANCH_MAX, longest) + icon_size)
+        for label, gap in ((1, GAP), (2, GAP), (2, " ")):
+            titles = [column[label] for column in self.columns]
+            widths = [max(map(visible, values)) for values in zip(titles, *self.cells)]
+            room = width - len(INDENT) - sum(widths) - len(gap) * (len(widths) + 1)
+            if room >= name_size + branch_size:
+                break
+        if room < len("ProjectBranch"):
+            yield from self.stacked(width)
+            return
+        show_icons = room >= name_size + branch_size
+        name_size = min(name_size, room - len("Branch"))
+        branch_size = min(branch_size, room - name_size)
+
+        def line(name, branch, cells):
+            parts = [pad(name, name_size), pad(branch, branch_size)]
+            parts.extend(pad(cell, size, right=True) for cell, size in zip(cells, widths))
+            return INDENT + gap.join(parts).rstrip()
+
+        header = line("Project", "Branch", titles)
+        rule = "-" if self.icons == ICONS["ascii"] else "─"
+        yield [
+            self.paint("1", header),
+            self.paint("2", INDENT + rule * (visible(header) - len(INDENT))),
+        ]
+        for (name, info), cells in zip(self.rows, self.cells):
+            project = self.paint(COLORS["directory"], abbreviate(name, name_size))
             if info.get("error"):
-                size = layout[1]
-                text = self.paint(COLORS["directory"], abbreviate(name, size).ljust(size))
-                text += GAP + self.paint(COLORS["error"], reason(info["error"]))
-                out.append([clip(INDENT + text, width)])
+                error = self.paint(COLORS["error"], reason(info["error"]))
+                yield [clip(INDENT + pad(project, name_size) + gap + error, width)]
                 continue
-            row = [INDENT + GAP.join(self.parts(name, info, cells, widths, layout))]
-            if branch and len(branch) > layout[2]:
-                row.append(self.overflow(info, layout, width))
-            out.append([clip(line.rstrip(), width) for line in row])
-        return out
+            icon, color = self.mark(info)
+            ref = (icon if show_icons or info["kind"] != "branch" else "") + info["branch"]
+            row = [line(project, self.paint(color, clip(ref, branch_size)), cells)]
+            if visible(ref) > branch_size:
+                row.append(clip(INDENT * 2 + self.paint(color, ref), width))
+            yield row
 
-    def overflow(self, info, layout, width):
-        """Returns the line under a row whose branch was cut or left out."""
-        icon_size, name_size, branch_size = layout
-        icon, color = self.mark(info)
-        if not branch_size:
-            return INDENT * 2 + self.paint(color, icon + info["branch"])
-        # The leading … sits just left of the cut branch above, shifted left to fit.
-        text = "…" + info["branch"]
-        start = len(INDENT + GAP) + name_size + icon_size - 1
-        start = max(len(INDENT) * 2, min(start, width - len(text)))
-        return " " * start + self.paint(color, text)
-
-    def parts(self, name, info, cells, widths, layout):
-        """Returns the padded, painted cells of one row."""
-        icon_size, name_size, branch_size = layout
-        icon, color = self.mark(info)
-        out = [self.paint(COLORS["directory"], abbreviate(name, name_size).ljust(name_size))]
-        if branch_size:
-            branch = info["branch"]
-            cut = branch if len(branch) <= branch_size else branch[: branch_size - 1] + "…"
-            text = (icon if icon_size else "") + cut
-            out.append(self.paint(color, text) + " " * (branch_size + icon_size - len(text)))
-        return out + [cell + " " * (size - visible(cell)) for cell, size in zip(cells, widths)]
+    def stacked(self, width):
+        """Use labeled values when even the compact headings would wrap."""
+        yield []
+        for (name, info), cells in zip(self.rows, self.cells):
+            icon, color = self.mark(info)
+            row = [self.paint(COLORS["directory"], name)]
+            if info.get("error"):
+                row.append(INDENT + reason(info["error"]))
+            else:
+                row.append(INDENT + self.paint(color, icon + info["branch"]))
+                row.extend(
+                    INDENT + col[1] + ": " + value
+                    for col, value in zip(self.columns, cells)
+                    if value
+                )
+            yield [clip(text, width) for text in row]
 
 
 def reason(error):
@@ -381,21 +425,13 @@ def reason(error):
 
 
 def arguments(args):
-    """Returns (recursive, long, target), or None for arguments this summary does not take."""
-    recursive, long, target = False, False, None
-    for arg in args:
-        if arg == "--recursive":
-            recursive = True
-        elif arg == "--long":
-            long = True
-        elif re.fullmatch(r"-[Rl]+", arg):
-            recursive = recursive or "R" in arg
-            long = long or "l" in arg
-        elif arg.startswith("-") or target is not None:
-            return None
-        else:
-            target = arg
-    return recursive, long, target
+    parser = argparse.ArgumentParser(prog="git status", allow_abbrev=False)
+    parser.add_argument("-R", "--recursive", action="store_true")
+    parser.add_argument("-l", "--long", action="store_true")
+    parser.add_argument("--sort", choices=SORTS, default="changed")
+    parser.add_argument("--reverse", action="store_true")
+    parser.add_argument("target", nargs="?", metavar="DIR")
+    return parser.parse_args(args)
 
 
 def locate(target, recursive, note):
@@ -413,11 +449,8 @@ def locate(target, recursive, note):
 
 def main(argv):
     color = argv[:1] == ["true"]
-    parsed = arguments(argv[1:])
-    if parsed is None:
-        print(USAGE, file=sys.stderr)
-        return 2
-    recursive, long, target = parsed
+    options = arguments(argv[1:])
+    target = options.target
 
     def paint(code, text):
         return f"\033[{code}m{text}\033[0m" if color and code and text else text
@@ -428,15 +461,15 @@ def main(argv):
     if target and not Path(target).expanduser().is_dir():
         print(f"git status: not a directory: {target}", file=sys.stderr)
         return 1
-    root, repos = locate(target, recursive, note)
+    root, repos = locate(target, options.recursive, note)
     if not repos:
         note(f"No repositories in {tilde(root)}")
         return 0
-    report(root, repos, paint, color if long else None)
+    report(root, repos, paint, options.sort, options.reverse, color if options.long else None)
     return 0
 
 
-def report(root, repos, paint, long=None):
+def report(root, repos, paint, sort, reverse, long=None):
     """Prints the header, then a row per repository: its HEAD, changes, or why git failed.
 
     long, when not None, is the color flag for the file lists printed under each changed row.
@@ -448,18 +481,36 @@ def report(root, repos, paint, long=None):
 
     def inspect(repo):
         info = summarize(git, repo, wanted_refs(repo, pins, keys))
-        skip = long is None or clean(info) or info.get("error")
+        skip = long is None or not info["changes"]
         files = [] if skip else details(git, repo, long, width - len(indent))
-        return info, files
+        return str(repo.relative_to(root)), info, files
+
+    def order(item):
+        name, info, _ = item
+        value = name if sort == "name" else info[sort]
+        return value.casefold() if isinstance(value, str) else value
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        infos, files = zip(*pool.map(inspect, repos))
+        results = sorted(pool.map(inspect, repos), key=order, reverse=reverse)
+    dirty = sum(bool(info["changes"]) for _, info, _ in results)
+    errors = sum("error" in info for _, info, _ in results)
     summary = ["1 repo" if len(repos) == 1 else f"{len(repos)} repos"]
+    summary.extend([f"{dirty} dirty", f"{len(repos) - dirty - errors} clean"])
+    if errors:
+        summary.append(f"{errors} failed")
     summary += [f"{key} {keys[key]}" for key in ("branch", "base") if keys.get(key)]
-    print(paint(COLORS["directory"], tilde(root)) + paint("2", f" ({', '.join(summary)})"))
-    names = [str(repo.relative_to(root)) for repo in repos]
-    table = Table(list(zip(names, infos)), paint, mode())
-    for row, lines in zip(table.lines(width), files):
+    if sort in ("changed", "commit"):
+        summary.append("newest first" if reverse else "oldest first")
+    else:
+        summary.append(f"by {SORTS[sort]}" + (" reversed" if reverse else ""))
+    counts = f" ({', '.join(summary)})"
+    title = abbreviate(tilde(root), max(8, width - len(counts)))
+    print(clip(paint(COLORS["directory"], title) + paint("2", counts), width))
+    timestamp = "commit" if sort == "commit" else "changed"
+    table = Table([(name, info) for name, info, _ in results], paint, mode(), timestamp)
+    rows = table.lines(width)
+    print("\n".join(next(rows)))
+    for row, (_, _, lines) in zip(rows, results):
         print("\n".join(row + [indent + line for line in lines]))
 
 

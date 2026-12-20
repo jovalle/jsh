@@ -2094,10 +2094,11 @@ esac""",
             f"cd {shlex.quote(str(stack))} && {shlex.quote(str(ROOT / 'bin/git'))} status",
             self.env | {"NO_COLOR": "1", "COLUMNS": "80", "JSH_PROMPT_MODE": "ascii"},
         )
-        self.assertIn("(3 repos, base 2.0)", status)
-        self.assertRegex(status, r"(?m)^\s+lib\s+tag 2\.0\s+\?1\r?$")
-        self.assertRegex(status, r"(?m)^\s+app\s+tag 1\.0\r?$")
-        self.assertRegex(status, r"(?m)^\s+work\s+main\r?$")
+        self.assertIn("(3 repos, 1 dirty, 2 clean, base 2.0, oldest first)", status)
+        self.assertEqual(status.splitlines()[1].split(), ["Project", "Branch", "Changed", "New"])
+        self.assertRegex(status, r"(?m)^\s+lib\s+tag 2\.0\s+now\s+1\r?$")
+        self.assertRegex(status, r"(?m)^\s+app\s+tag 1\.0\s+now\r?$")
+        self.assertRegex(status, r"(?m)^\s+work\s+main\s+now\r?$")
 
     def test_gh_status_uses_selected_profile(self):
         zsh, jq = shutil.which("zsh"), shutil.which("jq")
@@ -4879,6 +4880,82 @@ jsh::task "failing task" progress-fail
                 )
                 self.assertIn("✕ x", output)
                 self.assertNotIn("\x1eitem", output)
+
+
+class RepositoryChecks(unittest.TestCase):
+    def test_status_activity_and_columns(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(
+                HOME=home,
+                PATH=os.defpath,
+                GIT_CONFIG_NOSYSTEM="1",
+                COLUMNS="110",
+                JSH_PROMPT_MODE="ascii",
+                LC_ALL="C",
+            )
+            for name, days in (("alpha", 10), ("beta", 4), ("zulu", 7), ("文庫", 8)):
+                repo = Path(home, name)
+                repo.mkdir()
+                date = f"{int(time.time()) - days * 86400} +0000"
+
+                def git(*args):
+                    subprocess.run(
+                        ["git", *args],
+                        cwd=repo,
+                        check=True,
+                        env=dict(env, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date),
+                    )
+
+                git("init", "-q", "-b", "main")
+                file = repo / "a file"
+                file.touch()
+                git("add", ".")
+                git(
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "-qm",
+                    "base",
+                )
+                if name == "alpha":
+                    file.write_text("edit")
+                if name == "文庫":
+                    folder = repo / "nested"
+                    folder.mkdir()
+                    for i in range(12):
+                        (folder / str(i)).touch()
+                    two_days = time.time() - 2 * 86400
+                    for path in folder.iterdir():
+                        os.utime(path, (two_days, two_days))
+
+            def status(*args):
+                return subprocess.check_output(
+                    ["python3", ROOT / "lib/git/repos.py", "false", *args],
+                    cwd=home,
+                    env=env,
+                    text=True,
+                ).splitlines()
+
+            def names(*args):
+                return [line.split()[0] for line in status(*args) if "main" in line]
+
+            self.assertEqual(names(), ["zulu", "beta", "文庫", "alpha"])
+            self.assertEqual(names("--sort=commit"), ["alpha", "文庫", "zulu", "beta"])
+            self.assertEqual(
+                names("--sort", "name", "--reverse"), ["文庫", "zulu", "beta", "alpha"]
+            )
+            lines = status()
+            header = next(line for line in lines if "Project" in line)
+            row = lines[-1]
+            self.assertEqual(row.index("main"), header.index("Branch"))
+            self.assertEqual(len(row), header.index("Modified") + len("Modified"))
+            nested = lines[-2].replace("文庫", "xxxx")  # Four terminal cells.
+            self.assertEqual(nested.index("main"), header.index("Branch"))
+            self.assertEqual(nested.index("2d") + 2, header.index("Changed") + len("Changed"))
+            self.assertEqual(len(nested), header.index("New") + 3)
+            self.assertTrue(nested.endswith(" 1"))  # Git groups untracked directories.
 
 
 class OutputChecks(unittest.TestCase):
