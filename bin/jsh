@@ -15,13 +15,19 @@ export JSH_ROOT JSH_RUNTIME_DIR
 case ${1:-} in
 -h | --help)
 	printf '%s\n' 'Usage: jsh [shell-options]' \
+		'       jsh sync [--once | rescan FOLDER | {pause,resume} {folder,device} NAME]' \
 		'       jsh update [--dry-run] [--no-sudo] [ROLE ...]' \
 		'' \
 		'Open Zsh, or Bash when Zsh is unavailable.' \
+		'Sync shows local Syncthing progress and remote device status.' \
 		'Update refreshes the shell, packages, and settings while keeping apps open.' \
 		'Roles limit the settings applied. Package updates still cover the system.' \
 		'In a terminal, sudo may prompt once. Use --no-sudo to skip privileged work.'
 	exit 0
+	;;
+sync)
+	shift
+	exec "${JSH_ROOT}/bin/jsync" "$@"
 	;;
 update)
 	shift

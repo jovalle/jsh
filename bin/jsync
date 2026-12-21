@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Follow local Syncthing transfers and show remote device status."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from functools import cached_property, partial
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import ssl
+import subprocess
+import sys
+import time
+from urllib.parse import quote, urlencode, urlsplit
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import output
+
+
+@dataclass
+class Item:
+    id: str
+    name: str
+    state: str
+    percent: float | None = None
+    error: str = ""
+    file_errors: int = 0
+    watch_error: str = ""
+    local_changes: int = 0
+
+
+class Client:
+    def __init__(self, address: str, key: str, cert: Path | None = None):
+        url = urlsplit(address if "://" in address else "http://" + address)
+        if url.scheme not in ("http", "https") or url.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError("Set STGUIADDRESS to a local Syncthing GUI address")
+        if not key or not key.isascii() or not key.isprintable():
+            raise ValueError("Missing or invalid Syncthing GUI API key")
+        self.connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        self.gui_cert = None
+        if url.scheme == "https" and cert and cert.is_file():
+            pem = cert.read_text(encoding="ascii")
+            context = ssl.create_default_context(cadata=pem)
+            # Syncthing's GUI certificate may name the machine, not the loopback address.
+            leaf, end, _ = pem.partition("-----END CERTIFICATE-----")
+            self.gui_cert = ssl.PEM_cert_to_DER_cert(leaf + end)
+            context.check_hostname = False
+            self.connection = partial(http.client.HTTPSConnection, context=context)
+        self.host = url.hostname
+        self.port = url.port or 8384
+        self.headers = {"X-API-Key": key, "Content-Type": "application/json"}
+
+    def request(self, path, method="GET", data=None):
+        conn = self.connection(self.host, self.port, timeout=60 if method == "POST" else 5)
+        try:
+            if self.gui_cert is not None:
+                conn.connect()
+                if conn.sock.getpeercert(binary_form=True) != self.gui_cert:
+                    raise ssl.SSLCertVerificationError("Syncthing GUI certificate does not match https-cert.pem")
+            body = json.dumps(data) if data is not None else None
+            conn.request(method, "/rest/" + path, body, self.headers)
+            response = conn.getresponse()
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"{path}: HTTP {response.status} {response.reason}")
+            if method == "GET":
+                value = json.load(response)
+                expected = list if path in ("config/folders", "config/devices") else dict
+                if not isinstance(value, expected):
+                    raise RuntimeError(f"Unexpected response from {path}")
+                return value
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"Syncthing on {self.host}:{self.port}: {exc}") from exc
+        finally:
+            conn.close()
+
+    @cached_property
+    def system(self):
+        return self.request("system/status")
+
+    def discovery_warnings(self):
+        status = self.system.get("discoveryStatus") or {}
+        errors = {source: service.get("error") for source, service in status.items()}
+        if not status:
+            errors = self.system.get("discoveryErrors") or {}
+        for source, error in errors.items():
+            if not error:
+                continue
+            if (
+                source.startswith("global@https://discovery-announce-v6.syncthing.net/")
+                and error.lower().endswith("network is unreachable")
+            ):
+                ipv4 = status.get(source.replace("-v6.", "-v4.", 1), {})
+                if "error" not in ipv4 or ipv4["error"] is not None:
+                    yield "Discovery: no IPv6 route to the announcement server"
+            else:
+                yield f"Discovery ({source}): {error}"
+
+    def warnings(self, folders: list[Item]):
+        for item in folders:
+            if item.watch_error:
+                yield f"{item.name}: file watcher: {item.watch_error}"
+            if item.local_changes:
+                noun = "change" if item.local_changes == 1 else "changes"
+                yield f"{item.name}: {item.local_changes} local {noun} won't sync to other devices"
+        yield from self.discovery_warnings()
+        for source, service in (self.system.get("connectionServiceStatus") or {}).items():
+            if service.get("error"):
+                yield f"Listener ({source}): {service['error']}"
+        try:
+            recent = self.request("system/error")
+        except RuntimeError as exc:
+            yield f"Could not check recent Syncthing messages: {exc}"
+            return
+        for entry in recent.get("errors") or []:
+            yield f"Recent Syncthing message: {entry['message']}"
+
+    def configured(self, kind: str) -> list[Item]:
+        local = self.system["myID"] if kind == "device" else None
+        items = []
+        for entry in self.request(f"config/{kind}s"):
+            if kind == "folder":
+                ident, label = entry["id"], entry.get("label")
+            else:
+                ident, label = entry["deviceID"], entry.get("name")
+                if ident == local:
+                    continue
+            if not ident:
+                raise ValueError(f"Missing Syncthing {kind} ID")
+            items.append(Item(ident, label or ident, "Paused" if entry["paused"] else ""))
+        return items
+
+    def folder_status(self, item: Item) -> None:
+        try:
+            status = self.request("db/status?" + urlencode({"folder": item.id}))
+        except RuntimeError as exc:
+            item.error = str(exc)
+            return
+        item.error = status.get("error") or status.get("invalid") or ""
+        item.file_errors = status.get("errors") or status.get("pullErrors") or 0
+        item.watch_error = status.get("watchError") or ""
+        item.local_changes = status.get("receiveOnlyTotalItems", 0)
+        if item.error or item.file_errors:
+            item.state = "Error"
+            return
+        item.state = status["state"].replace("-", " ").capitalize()
+        if item.state == "Error":
+            return
+        total, needed = status["globalBytes"], status["needBytes"]
+        if item.state == "Idle":
+            pending = needed or status.get("needTotalItems") or status.get("needDeletes")
+            item.state = "Out of sync" if pending else "Up to date"
+        item.percent = max(0, 100 * (total - needed) / total) if total else None
+
+    def file_problems(self, item: Item):
+        path = "folder/errors?" + urlencode({"folder": item.id})
+        shown = 0
+        page = 1
+        while shown < item.file_errors:
+            try:
+                result = self.request(path if page == 1 else f"{path}&page={page}")
+            except RuntimeError as exc:
+                yield f"{item.file_errors} failed to sync; details unavailable: {exc}"
+                return
+            errors = result.get("errors") or []
+            if not errors:
+                yield f"{item.file_errors} failed to sync; no further details"
+                return
+            for entry in errors:
+                yield f"{entry['path']}: {entry['error']}"
+            shown += len(errors)
+            page += 1
+
+    def folders(self) -> list[Item]:
+        folders = self.configured("folder")
+        for item in folders:
+            if item.state != "Paused":
+                self.folder_status(item)
+        return folders
+
+    def devices(self) -> list[Item]:
+        devices = self.configured("device")
+        connections = self.request("system/connections")["connections"]
+        for item in devices:
+            if item.state == "Paused":
+                continue
+            if not connections.get(item.id, {}).get("connected"):
+                item.state = "Disconnected"
+                continue
+            item.state = "Connected"
+            try:
+                progress = self.request("db/completion?" + urlencode({"device": item.id}))
+                item.percent = progress["completion"]
+            except RuntimeError as exc:
+                item.error = str(exc)
+        return devices
+
+    def act(self, action: str, kind: str, name: str) -> None:
+        matches = [item for item in self.configured(kind) if name in (item.id, item.name)]
+        if len(matches) != 1:
+            raise ValueError(f"Use a unique {kind} name or ID: {name}")
+        item = matches[0]
+        paused = item.state == "Paused"
+        if action == "rescan":
+            if paused:
+                raise ValueError(f"{item.name} is paused")
+            self.request("db/scan?" + urlencode({"folder": item.id}), "POST")
+            output.ok(f"{item.name} rescanned")
+        elif paused == (action == "pause"):
+            output.ok(f"{item.name} is already {'paused' if paused else 'active'}")
+        else:
+            self.request(f"config/{kind}s/{quote(item.id, safe='')}", "PATCH", {"paused": not paused})
+            output.changed(f"{item.name} {action}d")
+
+
+def connect(config: Path | None) -> Client:
+    address = os.environ.get("STGUIADDRESS")
+    key = os.environ.get("STGUIAPIKEY")
+    if key and not config:
+        return Client(address or "127.0.0.1:8384", key)
+    if not config:
+        paths = subprocess.run(["syncthing", "paths"], capture_output=True, text=True, timeout=5, check=True)
+        config = next((Path(s.strip()) for s in paths.stdout.splitlines() if s.strip().endswith("/config.xml")), None)
+        if not config:
+            raise ValueError("Cannot locate Syncthing config.xml; specify --config FILE")
+    gui = ET.parse(config).find("gui")
+    if gui is None or gui.get("enabled") == "false":
+        raise ValueError("Syncthing GUI/API is missing or disabled")
+    if not address:
+        address = gui.findtext("address", "")
+        if gui.get("tls") == "true" and "://" not in address:
+            address = "https://" + address
+    return Client(address, key or gui.findtext("apikey", ""), config.with_name("https-cert.pem"))
+
+
+def progress(item: Item) -> str:
+    if item.percent is None or item.state != "Syncing":
+        return f"{item.name}  {item.state.lower()}"
+    percent = int(item.percent)
+    filled = min(12, percent * 12 // 100)
+    return f"{item.name}  {percent}%  {'█' * filled}{'░' * (12 - filled)}"
+
+
+def report_folders(client: Client, follow: bool) -> bool:
+    folders = client.folders()
+    output.group(f"folders ({len(folders)})")
+    failed = False
+    cycle = 0
+    reported = set()
+    while True:
+        for warning in client.warnings(folders):
+            if warning not in reported:
+                output.drift(warning)
+                reported.add(warning)
+        active = []
+        for item in folders:
+            if item.error or item.state == "Error":
+                if item.error or not item.file_errors:
+                    output.fail(f"{item.name}: {item.error or 'folder error'}")
+                for problem in client.file_problems(item):
+                    output.fail(f"{item.name}: {problem}")
+                failed = True
+            elif item.state == "Up to date":
+                if not item.local_changes:
+                    output.ok(f"{item.name} is synced")
+            elif item.state == "Paused":
+                output.drift(f"{item.name} is paused")
+            elif item.state == "Out of sync":
+                output.drift(f"{item.name} is out of sync")
+            elif follow and item.state in ("Syncing", "Scanning", "Sync waiting", "Scan waiting"):
+                active.append(item)
+            else:
+                output.info(progress(item))
+        if not active:
+            break
+        if cycle == 0:
+            output.step("sync", "folders")
+        bars = "    ".join(map(progress, active))
+        if len(active) > 1 and len(bars) > shutil.get_terminal_size().columns - 3:
+            bars = f"{progress(active[cycle % len(active)])}  +{len(active) - 1} more"
+        output.status(bars)
+        cycle += 1
+        time.sleep(2)
+        folders = active
+        for item in folders:
+            client.folder_status(item)
+    return failed
+
+
+def report(client: Client, follow: bool) -> int:
+    failed = report_folders(client, follow)
+    if follow:
+        output.step("check", "remote devices")
+    devices = client.devices()
+    if devices:
+        output.group("devices")
+        for item in devices:
+            if item.error:
+                output.fail(f"{item.name}: {item.error}")
+                failed = True
+            elif item.state == "Connected":
+                output.ok(f"{item.name} is connected  {int(item.percent)}% synced")
+            else:
+                output.drift(f"{item.name} is {item.state.lower()}")
+    return int(failed)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="jsh sync", description=__doc__,
+        usage="jsh sync [--config FILE] [--once | rescan FOLDER | {pause,resume} {folder,device} NAME]",
+    )
+    parser.add_argument("--config", type=Path, help="path to Syncthing config.xml")
+    parser.add_argument("--once", action="store_true", help="show one snapshot (automatic when piped)")
+    commands = parser.add_subparsers(dest="action")
+    scan = commands.add_parser("rescan", help="rescan a folder by label or ID")
+    scan.set_defaults(kind="folder")
+    scan.add_argument("name")
+    for verb in ("pause", "resume"):
+        change = commands.add_parser(verb, help=f"{verb} a folder or remote device by name or ID")
+        change.add_argument("kind", choices=("folder", "device"))
+        change.add_argument("name")
+    args = parser.parse_args()
+    if args.once and args.action:
+        parser.error("--once cannot be combined with an action")
+    try:
+        client = connect(args.config)
+        if args.action:
+            client.act(args.action, args.kind, args.name)
+            return 0
+        with output.session():
+            return report(client, not args.once and sys.stdout.isatty() and os.getenv("TERM") != "dumb")
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, subprocess.SubprocessError, ET.ParseError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        output.fail(f"jsh sync: {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

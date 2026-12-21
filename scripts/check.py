@@ -6169,6 +6169,298 @@ with output.session():
         self.assertEqual(used - module.verbs().keys(), set())
 
 
+class SyncChecks(unittest.TestCase):
+    def setUp(self):
+        import runpy
+
+        self.requests = []
+        self.responses = {
+            "/rest/system/status": {"myID": "HERE"},
+            "/rest/system/error": {"errors": []},
+            "/rest/config/folders": [
+                {"id": "a+b", "label": "Music", "path": "~/Music", "paused": False,
+                 "devices": [{"deviceID": "HERE"}, {"deviceID": "THERE"}]},
+                {"id": "work", "paused": True},
+            ],
+            "/rest/config/devices": [
+                {"deviceID": "HERE", "name": "Local", "paused": False},
+                {"deviceID": "THERE", "name": "Laptop", "paused": False},
+            ],
+            "/rest/system/connections": {"connections": {"THERE": {"connected": True}}},
+            "/rest/db/status?folder=a%2Bb": {"state": "syncing", "globalBytes": 400, "needBytes": 100},
+            "/rest/db/completion?device=THERE": {"completion": 50, "needBytes": 200},
+        }
+        module = runpy.run_path(str(ROOT / "bin/jsync"))
+        self.connect = module["connect"]
+        self.address = self.start_server()
+        self.client = module["Client"](self.address, "fixture")
+
+    def start_server(self, context=None):
+        import http.server
+
+        requests, responses = self.requests, self.responses
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def handle_request(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                requests.append((self.command, self.path, json.loads(body) if body else None))
+                if self.headers.get("X-API-Key") != "fixture":
+                    self.send_error(403)
+                elif self.command == "GET" and self.path not in responses:
+                    self.send_error(404)
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    if self.command == "GET":
+                        self.wfile.write(json.dumps(responses[self.path]).encode())
+
+            do_GET = do_POST = do_PATCH = handle_request
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        if context:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return f"127.0.0.1:{server.server_port}"
+
+    def test_discovers_local_gui_and_rejects_nonlocal_address(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}, clear=True):
+            config = Path(home) / "config.xml"
+            xml = "<configuration><gui><address>{}</address><apikey>fixture</apikey></gui></configuration>"
+            config.write_text(xml.format(self.address))
+            paths = subprocess.CompletedProcess(["syncthing", "paths"], 0, f"Configuration file:\n\t{config}\n")
+            with mock.patch("subprocess.run", return_value=paths):
+                self.assertEqual(self.connect(None).request("system/status"), {"myID": "HERE"})
+            config.write_text(xml.format("example.org:8384"))
+            with self.assertRaisesRegex(ValueError, "local Syncthing GUI address"):
+                self.connect(config)
+
+    def test_https_verifies_the_local_gui_certificate_before_sending_requests(self):
+        import ssl
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(
+            os.environ, {"HOME": home, "PATH": os.environ["PATH"]}, clear=True
+        ):
+            config = Path(home) / "config.xml"
+            cert = config.with_name("https-cert.pem")
+            server_cert = config.with_name("server.pem")
+            key = config.with_name("https-key.pem")
+
+            def generate_cert(path):
+                subprocess.run(
+                    ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                     "-nodes", "-days", "1", "-subj", "/CN=syncthing", "-keyout", key, "-out", path,
+                     "-config", "/dev/stdin"],
+                    input=b"[req]\ndistinguished_name=dn\nx509_extensions=gui\n[dn]\n[gui]\n"
+                          b"basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:syncthing\n",
+                    check=True, capture_output=True, timeout=5,
+                )
+
+            generate_cert(server_cert)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.num_tickets = 0  # A rejected peer closes before reading TLS session tickets.
+            context.load_cert_chain(server_cert, key)
+            address = self.start_server(context)
+            config.write_text(f'<configuration><gui tls="true"><address>{address}</address>'
+                              '<apikey>fixture</apikey></gui></configuration>')
+            with self.assertRaisesRegex(RuntimeError, "CERTIFICATE_VERIFY_FAILED"):
+                self.connect(config).request("system/status")
+            shutil.copyfile(server_cert, cert)
+            self.assertEqual(self.connect(config).request("system/status"), {"myID": "HERE"})
+            generate_cert(cert)
+            with self.assertRaisesRegex(RuntimeError, "CERTIFICATE_VERIFY_FAILED"):
+                self.connect(config).request("system/status")
+            cert.write_bytes(cert.read_bytes() + server_cert.read_bytes())
+            with self.assertRaisesRegex(RuntimeError, "does not match https-cert.pem"):
+                self.connect(config).request("system/status")
+            self.assertEqual(self.requests, [("GET", "/rest/system/status", None)])
+
+    def run_sync(self, *args):
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "PATH": os.environ["PATH"], "TERM": "dumb",
+                   "STGUIADDRESS": self.address, "STGUIAPIKEY": "fixture", "PYTHONDONTWRITEBYTECODE": "1"}
+            return subprocess.run([ROOT / "bin/jsh", "sync", *args], env=env, capture_output=True,
+                                  text=True, timeout=5)
+
+    def test_pipe_gets_one_snapshot_without_terminal_controls(self):
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Music  75%", result.stdout)
+        self.assertIn("work is paused", result.stdout)
+        self.assertIn("Laptop is connected", result.stdout)
+        self.assertNotIn("\x1b", result.stdout)
+        self.assertEqual(self.requests.count(("GET", "/rest/db/status?folder=a%2Bb", None)), 1)
+
+    def test_terminal_replaces_progress_with_one_synced_fact(self):
+        self.responses["/rest/db/status?folder=a%2Bb"]["watchError"] = "watch limit reached"
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "PATH": os.environ["PATH"], "TERM": "xterm", "NO_COLOR": "1",
+                   "STGUIADDRESS": self.address, "STGUIAPIKEY": "fixture", "PYTHONDONTWRITEBYTECODE": "1"}
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            with subprocess.Popen([ROOT / "bin/jsh", "sync"], env=env, stdout=slave, stderr=slave) as proc:
+                data = b""
+                deadline = time.monotonic() + 6
+                try:
+                    while b"Music is synced" not in data:
+                        if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                            break
+                        data += os.read(master, 4096)
+                        if b"Music  75%" in data:
+                            self.responses["/rest/db/status?folder=a%2Bb"] = {
+                                "state": "idle", "globalBytes": 400, "needBytes": 0,
+                                "watchError": "watch limit reached",
+                            }
+                            self.responses["/rest/db/completion?device=THERE"]["completion"] = 100
+                    self.assertEqual(proc.wait(timeout=2), 0, data)
+                    while select.select([master], [], [], 0)[0]:
+                        data += os.read(master, 4096)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            self.assertIn("Music  75%  █████████░░░".encode(), data)
+            self.assertIn(b"Syncing folders...", data)
+            self.assertEqual(data.count(b"! Music: file watcher: watch limit reached"), 1)
+            self.assertLess(data.index(b"watch limit reached"), data.index(b"Syncing folders..."))
+            self.assertEqual(data.count(b"Music is synced"), 1)
+            self.assertIn(b"Laptop is connected  100% synced", data)
+
+    def test_folder_error_names_the_failed_file_and_keeps_other_results(self):
+        self.responses["/rest/db/status?folder=a%2Bb"].update(state="idle", needBytes=0, errors=1)
+        self.responses["/rest/folder/errors?folder=a%2Bb"] = {
+            "errors": [{"path": "album/01.flac", "error": "permission denied"}],
+        }
+        result = self.run_sync("--once")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("✕ Music: album/01.flac: permission denied", result.stdout)
+        self.assertNotIn("Music is synced", result.stdout)
+        self.assertIn("Laptop is connected", result.stdout)
+
+    def test_missing_file_diagnostics_preserve_the_original_failure(self):
+        self.responses["/rest/db/status?folder=a%2Bb"].update(pullErrors=2, error="disk full")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("✕ Music: disk full", result.stdout)
+        self.assertIn("2 failed to sync", result.stdout)
+        self.assertIn("HTTP 404", result.stdout)
+
+    def test_sync_warnings_are_not_current_failures(self):
+        self.responses["/rest/system/status"].update(
+            discoveryStatus={"local": {"error": "unreachable"}},
+            connectionServiceStatus={"tcp": {"error": "address in use"}},
+        )
+        self.responses["/rest/system/error"]["errors"] = [{"message": "relay unavailable"}] * 2
+        self.responses["/rest/system/connections"]["connections"].clear()
+        self.responses["/rest/db/status?folder=a%2Bb"].update(state="idle", needBytes=0, receiveOnlyTotalItems=3)
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("! Discovery (local): unreachable", result.stdout)
+        self.assertIn("! Listener (tcp): address in use", result.stdout)
+        self.assertEqual(result.stdout.count("! Recent Syncthing message: relay unavailable"), 1)
+        self.assertIn("! Laptop is disconnected", result.stdout)
+        self.assertIn("! work is paused", result.stdout)
+        self.assertIn("! Music: 3 local changes", result.stdout)
+        self.assertNotIn("Music is synced", result.stdout)
+
+    def test_ipv6_route_warning_requires_an_unconfirmed_ipv4_fallback(self):
+        v4 = "global@https://discovery-announce-v4.syncthing.net/v2/"
+        v6 = "global@https://discovery-announce-v6.syncthing.net/v2/"
+        error = ('Post "https://discovery-announce-v6.syncthing.net/v2/": '
+                 'dial tcp [2001:db8::2]:443: connect: network is unreachable')
+        system = self.responses["/rest/system/status"]
+        system["discoveryStatus"] = {v6: {"error": error}, v4: {"error": None}}
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Discovery", result.stdout)
+        self.assertIn("! work is paused", result.stdout)
+
+        system["discoveryStatus"][v4]["error"] = "timeout"
+        result = self.run_sync()
+        self.assertIn(f"! Discovery ({v4}): timeout", result.stdout)
+        self.assertIn("! Discovery: no IPv6 route to the announcement server", result.stdout)
+        self.assertNotIn("dial tcp", result.stdout)
+
+        del system["discoveryStatus"]
+        system["discoveryErrors"] = {v6: error}
+        self.assertIn("! Discovery: no IPv6 route to the announcement server", self.run_sync().stdout)
+
+    def test_ipv4_success_does_not_hide_other_ipv6_errors(self):
+        v6 = "global@https://discovery-announce-v6.syncthing.net/v2/"
+        self.responses["/rest/system/status"]["discoveryStatus"] = {
+            v6: {"error": "certificate expired"},
+            "global@https://discovery-announce-v4.syncthing.net/v2/": {"error": None},
+        }
+        self.assertIn(f"! Discovery ({v6}): certificate expired", self.run_sync().stdout)
+
+    def test_healthy_sync_has_no_diagnostics(self):
+        folders = self.responses["/rest/config/folders"]
+        folders[0]["label"] = "Projects"
+        folders[1].update(label="sync", paused=False)
+        for folder in ("a%2Bb", "work"):
+            self.responses[f"/rest/db/status?folder={folder}"] = {"state": "idle", "globalBytes": 400, "needBytes": 0}
+        self.responses["/rest/config/devices"][1]["name"] = "nexus"
+        self.responses["/rest/db/completion?device=THERE"].update(completion=100, needBytes=0)
+        self.responses["/rest/system/error"]["errors"] = None
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, (
+            "\n› folders (2)\n"
+            "✓ Projects is synced\n"
+            "✓ sync is synced\n"
+            "\n› devices\n"
+            "✓ nexus is connected  100% synced\n"
+        ))
+        self.assertNotIn(("GET", "/rest/folder/errors?folder=a%2Bb", None), self.requests)
+
+    def test_local_and_remote_progress_excludes_self_and_skips_paused_folders(self):
+        folders, devices = self.client.folders(), self.client.devices()
+        self.assertEqual([(f.name, f.state, f.percent) for f in folders],
+                         [("Music", "Syncing", 75), ("work", "Paused", None)])
+        self.assertEqual([(d.name, d.state, d.percent) for d in devices], [("Laptop", "Connected", 50)])
+        self.assertNotIn(("GET", "/rest/db/status?folder=work", None), self.requests)
+
+    def test_actions_only_change_the_selected_item(self):
+        for args in (("rescan", "Music"), ("resume", "folder", "work"), ("pause", "device", "Laptop")):
+            result = self.run_sync(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([r for r in self.requests if r[0] != "GET"], [
+            ("POST", "/rest/db/scan?folder=a%2Bb", None),
+            ("PATCH", "/rest/config/folders/work", {"paused": False}),
+            ("PATCH", "/rest/config/devices/THERE", {"paused": True}),
+        ])
+
+    def test_ambiguous_folder_does_not_trigger_a_scan(self):
+        self.responses["/rest/config/folders"][1]["label"] = "Music"
+        result = self.run_sync("rescan", "Music")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Use a unique folder name or ID", result.stderr)
+        self.assertTrue(all(r[0] == "GET" for r in self.requests))
+
+    def test_snapshot_flag_rejects_state_changes(self):
+        result = self.run_sync("--once", "pause", "folder", "Music")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--once cannot be combined with an action", result.stderr)
+        self.assertEqual(self.requests, [])
+
+    def test_unavailable_folder_does_not_hide_disconnected_devices(self):
+        del self.responses["/rest/db/status?folder=a%2Bb"]
+        self.responses["/rest/system/connections"] = {"connections": {}}
+        folders, devices = self.client.folders(), self.client.devices()
+        self.assertIn("404", folders[0].error)
+        self.assertIsNone(folders[0].percent)
+        self.assertEqual((devices[0].state, devices[0].percent), ("Disconnected", None))
+
+
 class AnsibleChecks(unittest.TestCase):
     """Check the Ansible bootstrap, plugins, and playbook in a temporary HOME."""
 

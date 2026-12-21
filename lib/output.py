@@ -588,6 +588,11 @@ def step(verb: str, obj: str) -> None:
     _write_lines(stream, [_paint(f"{ing} {obj}...", "2", _color_enabled(stream))])
 
 
+def status(text: str) -> None:
+    """Update the transient progress line above the active step."""
+    _event("progress", text)
+
+
 def ok(text: str) -> None:
     _print_item("ok", text)
 

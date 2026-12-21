@@ -107,7 +107,7 @@ Action needed
 
 The Bash API is `jsh::group`, `jsh::step`, `jsh::status`, `jsh::ok`, `jsh::drift`, `jsh::added`, `jsh::changed`, `jsh::removed`, `jsh::fail`, `jsh::info`, `jsh::skipped`, `jsh::notice`, `jsh::output`, `jsh::skip`, and `jsh::task`; parents close a child-owned step with `jsh::event stepclose`. The change functions take `TEXT [WAS]`. `jsh::skipped TEXT` emits a `skip` item with `Skipping TEXT`; `jsh::skip TEXT` emits that item and exits successfully.
 
-The Python API is `group`, `step`, `ok`, `drift`, `added`, `changed`, `removed`, `fail`, `info`, `notice`, `skipped`, and `session()`.
+The Python API is `group`, `step`, `status`, `ok`, `drift`, `added`, `changed`, `removed`, `fail`, `info`, `notice`, `skipped`, and `session()`. Within a session, `status(text)` updates the transient progress line on terminals only.
 
 A compatibility block at the end of `lib/shell/output.sh` retains the legacy output aliases only for the out-of-scope `bin/git` and `bin/kubectx`. New code must not use them.
 
