@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Route one GitHub owner's Git traffic through a dedicated SSH key.
+# Route one GitHub Owner's Git traffic through a dedicated SSH key.
 set -euo pipefail
 
 owner=$1

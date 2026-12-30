@@ -12,6 +12,10 @@
   # sshCommand = ~/.jsh/lib/git/ssh.sh OWNER ~/.ssh/KEY
 # [url "git@github.com:OWNER/"]
 #   insteadOf = https://github.com/OWNER/
+# `git clone REPO` offers these GitHub logins alongside the users in local/git.json.
+# Repeat `user` for each login. `git clone OWNER/REPO` skips the menu.
+# [github]
+#   user = OWNER
 # Optional privacy checks. Set PROFILE to the private profile's local name
 # in your global configuration. The hook reads its login from local/git.json.
 # [jsh]

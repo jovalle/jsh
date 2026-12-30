@@ -1938,6 +1938,114 @@ esac""",
         git("ls-remote", "origin")
         self.assertIn("explicit", (self.home / "ssh-args").read_text().splitlines())
 
+    def test_git_clone_expands_only_the_repository_argument(self):
+        self.tool("git", r"""printf '%s\n' "$@"; exit 17""")
+        (self.home / "local/project").mkdir(parents=True)
+        (self.home / "mirror.git").mkdir()
+        url = "https://github.com/jovalle/jsh.git"
+        for args, expected in (
+            (["jovalle/jsh"], [url]),
+            (["--depth", "1", "-b", "topic/test", "--", "jovalle/jsh.git", "my copy"],
+             ["--depth", "1", "-b", "topic/test", "--", url, "my copy"]),
+            (["-qb", "topic/test", "jovalle/jsh"], ["-qb", "topic/test", url]),
+            (["local/project", "copy"], ["local/project", "copy"]),
+            (["mirror"], ["mirror"]),
+            (["../project"], ["../project"]),
+            (["git@example.org:team/project"], ["git@example.org:team/project"]),
+            (["https://example.org/team/project", "copy"], ["https://example.org/team/project", "copy"]),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    ["/bin/bash", str(ROOT / "bin/git"), "clone", *args],
+                    env=self.env, cwd=self.home, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 17, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ["clone", *expected])
+
+    def test_git_clone_defaults_to_git_base_only_without_a_destination(self):
+        remote = self.home / "remote/jovalle/jsh.git"
+        subprocess.run(["git", "init", "--bare", "-q", remote], env=self.env, check=True)
+        (self.home / ".gitconfig").write_text(
+            f'[url "{(self.home / "remote").as_uri()}/"]\n  insteadOf = https://github.com/\n'
+        )
+        for args, head in (
+            (["--depth", "1", "jovalle/jsh"], "my projects/jsh/.git/HEAD"),
+            (["jovalle/jsh", "."], ".git/HEAD"),
+            (["jovalle/jsh", "my copy"], "my copy/.git/HEAD"),
+            (["https://github.com/jovalle/jsh.git", "--bare"], "my projects/jsh.git/HEAD"),
+            (["--local", "../remote/jovalle/jsh.git"], "my projects/jsh/.git/HEAD"),
+        ):
+            with self.subTest(args=args):
+                cwd = Path(tempfile.mkdtemp(dir=self.home))
+                result = subprocess.run(
+                    [str(ROOT / "bin/git"), "clone", *args], cwd=cwd,
+                    env=self.env | {"GIT_BASE": str(cwd / "my projects"), "GIT_ALLOW_PROTOCOL": "file"},
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((cwd / head).is_file(), result.stderr)
+
+        base = self.home / "copies"
+        subprocess.run(
+            [str(ROOT / "bin/git"), "clone", "."], cwd=remote,
+            env=self.env | {"GIT_BASE": str(base), "GIT_ALLOW_PROTOCOL": "file"},
+            check=True, capture_output=True, timeout=10,
+        )
+        self.assertTrue((base / "jsh/.git/HEAD").is_file())
+
+    def test_git_clone_chooses_a_configured_owner_even_for_one_login(self):
+        profiles = self.home / "profiles.json"
+        profiles.write_text('{"profiles":{"work":{"user":"team"},"other":{"user":"team"}}}')
+        (self.home / ".gitconfig").write_text(
+            '[include]\n  path = accounts\n[url "file://' + str(self.home) + '/"]\n'
+            '  insteadOf = https://github.com/\n'
+        )
+        self.tool("fzf", 'tee "$HOME/choices" | tail -1')
+        for account, owners in (("", ["team"]), ("personal", ["personal", "team"])):
+            with self.subTest(account=account):
+                (self.home / "accounts").write_text(
+                    f"[github]\n  user = {account}\n" if account else ""
+                )
+                project = "project" + account
+                remote = self.home / f"team/{project}.git"
+                subprocess.run(["git", "init", "--bare", "-q", remote], env=self.env, check=True)
+                self.run_on_terminal(
+                    f'cd "$HOME" && "$JSH_ROOT/bin/git" clone {project}',
+                    self.env | {"JSH_GIT_PROFILES": str(profiles), "GIT_ALLOW_PROTOCOL": "file"},
+                    interactive=True,
+                )
+                self.assertEqual((self.home / "choices").read_text().splitlines(), owners)
+                origin = subprocess.check_output(
+                    ["git", "config", "remote.origin.url"], cwd=self.home / project,
+                    env=self.env, text=True,
+                )
+                self.assertEqual(origin.strip(), f"https://github.com/team/{project}.git")
+
+    def test_git_clone_numbered_menu_and_cancellation(self):
+        (self.home / ".gitconfig").write_text("[github]\n  user = first\n  user = second\n")
+        self.env["JSH_GIT_PROFILES"] = str(self.home / "missing.json")
+        self.tool("git", """if [ "$1" != clone ]; then exec /usr/bin/git "$@"; fi
+printf '%s\\n' "$@" > "$HOME/clone-args" """)
+        self.tool("fzf", "exit 130")
+        self.run_on_terminal(
+            'cd "$HOME" && "$JSH_ROOT/bin/git" clone project', self.env, interactive=True, expected=1
+        )
+        calls = self.home / "clone-args"
+        self.assertFalse(calls.exists())
+        menu = self.home / "menu"
+        menu.mkdir()
+        for name in ("bash", "git", "date"):
+            (menu / name).symlink_to(shutil.which(name, path=self.env["PATH"]))
+        output = self.run_terminal(
+            "/bin/bash", 'PATH="$HOME/menu" "$JSH_ROOT/bin/git" clone project\n2'
+        )
+        self.assertIn("1) first", output)
+        self.assertIn("2) second", output)
+        self.assertEqual(
+            calls.read_text().splitlines(),
+            ["clone", "https://github.com/second/project.git", str(self.home / "Projects/project")],
+        )
+
     def test_git_get_uses_matching_profile_key(self):
         profiles = self.home / "profiles.json"
         profiles.write_text(

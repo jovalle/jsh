@@ -5,6 +5,8 @@
 #   git load [--force]    Apply the changes saved for this repository's origin
 #   git refresh           Fetch origin and rebase the current branch onto its default branch
 #   git create NAME [PROFILE]  Create a project under $GIT_BASE with an optional profile
+#   git clone [OWNER/]REPO [DIR]  Clone into $GIT_BASE if set, otherwise the current directory
+#   git clone REPO        Choose a GitHub login from github.user or a Git profile
 #   git get REPOSITORY   Clone a GitHub or GitLab repository into the projects directory
 #   git commits          Browse formatted commit history
 #   git amend -t TIME COMMIT  Move a commit and its successors in time
@@ -45,7 +47,7 @@ if [[ ${1:-} == help && $# -gt 1 ]]; then
 fi
 
 case ${1:-} in
-save | load | refresh | create | get | commits | amend | profile | profiles | handoff | __complete | --help | -h | help) ;;
+save | load | refresh | create | clone | get | commits | amend | profile | profiles | handoff | __complete | --help | -h | help) ;;
 commit)
 	case " $* " in
 	*' -t'* | *' --timestamp'*) ;;
@@ -751,7 +753,7 @@ handoff() {
 	jsh::log_success "handoff ${theirs} ${head:0:7} → ${sha:0:7} fetched"
 }
 
-# ---- create and get ----
+# ---- create, clone and get ----
 
 create() {
 	if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -794,6 +796,78 @@ create() {
 		run_git init --quiet
 		profile "${wanted}"
 	)
+}
+
+choose_owner() {
+	local users profiles='' user
+	local -a owners=()
+	users=$(run_git config --get-all github.user) || [[ $? == 1 ]] || return 1
+	if [[ -r ${PROFILES} ]]; then
+		profiles=$(read_profiles | cut -d $'\x1f' -f4) || return 1
+	fi
+	while IFS= read -r user; do
+		[[ ${user} =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || continue
+		[[ " ${owners[*]-} " == *" ${user} "* ]] || owners+=("${user}")
+	done <<<"${users}"$'\n'"${profiles}"
+	((${#owners[@]})) || die 'specify OWNER/REPO or configure github.user or a Git profile login'
+	jsh::choose 'GitHub Owner' "${owners[@]}"
+}
+
+clone() {
+	local i source=-1 literal=0 local_only=0 suffix='' repo owner target
+	local -a args=("$@")
+	# Git accepts options on either side of the source. Stop at the destination.
+	for ((i = 0; i < $#; i++)); do
+		if ((! literal)) && [[ ${args[i]} == -* ]]; then
+			case ${args[i]} in
+			--) literal=1 ;;
+			-h | --help) exec "${git_bin}" clone "$@" ;;
+			-l | --local | -s | --shared) local_only=1 ;;
+			--bare | --mirror) suffix=.git ;;
+			--no-bare | --no-mirror) suffix='' ;;
+			--branch | --config | --jobs | --origin | --upload-pack | \
+				--depth | --shallow-since | --shallow-exclude | --reference | --reference-if-able | \
+				--template | --separate-git-dir | --ref-format | --revision | --server-option | --filter | --bundle-uri)
+				i=$((i + 1))
+				;;
+			-*) [[ ! ${args[i]} =~ ^-[vqn46]*[bcjou]$ ]] || i=$((i + 1)) ;;
+			esac
+			continue
+		fi
+		((source < 0)) || break
+		source=${i}
+	done
+	((source >= 0)) || exec "${git_bin}" clone "$@"
+	repo=${args[source]}
+	if ((! local_only)) && [[ ${repo} =~ ^([a-zA-Z0-9][a-zA-Z0-9_-]*/)?[a-zA-Z0-9_.-]+$ &&
+		! -e ${repo} && ! -L ${repo} && ! -e ${repo}.git && ! -e ${repo}.bundle &&
+		${repo##*/} != . && ${repo##*/} != .. && ${repo##*/} != .git ]]; then
+		if [[ ${repo} != */* ]]; then
+			[[ -t 0 ]] || exec "${git_bin}" clone "$@"
+			owner=$(choose_owner) || return 1
+			[[ -n ${owner} ]] || return 1
+			repo=${owner}/${repo}
+		fi
+		args[source]=https://github.com/${repo%.git}.git
+	fi
+	if ((i == $#)) && [[ -n ${GIT_BASE:-} ]]; then
+		# Append a destination rather than changing where Git resolves relative paths.
+		target=${args[source]%/}
+		if [[ -d ${target} && (${target##*/} == . || ${target##*/} == .. || ${target} == .git) ]]; then
+			target=$(CDPATH='' cd -P -- "${target}" && pwd -P) || return 1
+		fi
+		target=${target%/.git}
+		target=${target##*/}
+		target=${target##*:}
+		if [[ -f ${repo} && ${repo} == *.bundle ]]; then
+			target=${target%.bundle}
+		else
+			target=${target%.git}
+		fi
+		[[ -n ${target} && ${target} != . && ${target} != .. ]] || exec "${git_bin}" clone "${args[@]}"
+		args+=("${GIT_BASE%/}/${target}${suffix}")
+	fi
+	exec "${git_bin}" clone "${args[@]}"
 }
 
 get() {
@@ -1109,6 +1183,7 @@ save) save "$@" ;;
 load) load "$@" ;;
 refresh) refresh "$@" ;;
 create) create "$@" ;;
+clone) clone "$@" ;;
 get) get "$@" ;;
 commits) commits "$@" ;;
 amend) amend "$@" ;;
