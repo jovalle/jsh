@@ -865,6 +865,100 @@ exit "__DOLLAR__status"
         self.mock_installer_playbook(checkout)
         return checkout
 
+    def run_profile_install(self, checkout, *args, **env):
+        if not (self.tools / "jq").exists():
+            jq = shutil.which("jq")
+            if not jq:
+                self.skipTest("jq required for Git profile migration")
+            (self.tools / "jq").symlink_to(jq)
+        result = subprocess.run(
+            ["bash", str(checkout / "install.sh"), *args],
+            env=self.env | env,
+            cwd=self.home,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        output = result.stdout + result.stderr
+        self.assertNotIn("fixture-login", output)
+        self.assertEqual(result.returncode, 0, output)
+        return output
+
+    def test_installer_migrates_legacy_git_profiles_once(self):
+        checkout = self.installer_scope_fixture()
+        legacy = self.home / ".jsh-bak/conf/git.json"
+        legacy.parent.mkdir(parents=True)
+        data = '{"profiles":{"work":{"user":"fixture-login"},"other":{"email":"a@example.org"}}}\n'
+        legacy.write_text(data)
+        target = self.home / ".config/jsh/git.json"
+        preview = self.run_profile_install(checkout, "--dry-run")
+        self.assertIn("Git profiles", preview)
+        self.assertFalse(target.parent.exists())
+        self.run_profile_install(checkout)
+        self.assertEqual(target.read_text(), data)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(target.samefile(legacy))
+        self.assertEqual(legacy.read_text(), data)
+        target.write_text("user edits")
+        dotfile = checkout / "dotfiles/.config/jsh/git.json"
+        dotfile.parent.mkdir(parents=True)
+        dotfile.write_text("ignored local copy")
+        self.run_profile_install(checkout, "--update")
+        self.assertEqual(target.read_text(), "user edits")
+
+    def test_installer_preserves_git_profile_locations(self):
+        checkout = self.installer_scope_fixture()
+        legacy = checkout / "conf/git.json"
+        legacy.parent.mkdir()
+        legacy.write_text('{"profiles":{"work":{"user":"fixture-login"}}}')
+        config = self.home / "custom config"
+        target = config / "jsh/git.json"
+        env = {"XDG_CONFIG_HOME": str(config)}
+        self.run_profile_install(checkout, JSH_GIT_PROFILES=str(self.home / "custom.json"), **env)
+        self.assertFalse(target.exists())
+        local = checkout / "local/git.json"
+        local.parent.mkdir(exist_ok=True)
+        local.write_text("user edits")
+        self.run_profile_install(checkout, **env)
+        self.assertEqual(local.read_text(), "user edits")
+        self.assertFalse(target.exists())
+        local.unlink()
+        target.parent.mkdir(parents=True)
+        target.symlink_to(self.home / "missing")
+        self.run_profile_install(checkout, **env)
+        self.assertTrue(target.is_symlink())
+        self.assertFalse(target.exists())
+        target.unlink()
+        self.run_profile_install(checkout, **env)
+        self.assertEqual(target.read_bytes(), legacy.read_bytes())
+        self.assertFalse((self.home / ".config/jsh/git.json").exists())
+
+    def test_installer_prefers_previous_checkout_to_backup(self):
+        checkout = self.installer_scope_fixture()
+        previous = self.home / "old checkout"
+        (previous / "conf").mkdir(parents=True)
+        (self.home / ".jsh").symlink_to(previous)
+        legacy = previous / "conf/git.json"
+        legacy.write_text('{"profiles":{"work":{"user":"fixture-login"}}}')
+        backup = self.home / ".jsh-bak/conf/git.json"
+        backup.parent.mkdir(parents=True)
+        backup.write_text('{"profiles":{"work":{"user":"obsolete"}}}')
+        self.run_profile_install(checkout)
+        self.assertTrue((self.home / ".jsh").samefile(checkout))
+        self.assertEqual((self.home / ".config/jsh/git.json").read_bytes(), legacy.read_bytes())
+
+    def test_installer_skips_invalid_git_profiles_without_printing_data(self):
+        checkout = self.installer_scope_fixture()
+        legacy = checkout / "conf/git.json"
+        legacy.parent.mkdir()
+        for data in ('{"profiles": fixture-login', '{"profiles":{}}', '{"profiles":{"x":42}}'):
+            with self.subTest(data=data):
+                legacy.write_text(data)
+                output = self.run_profile_install(checkout)
+                self.assertIn("invalid or unsupported Git profiles", output)
+                self.assertEqual(legacy.read_text(), data)
+                self.assertFalse((self.home / ".config/jsh/git.json").exists())
+
     def configure_fixture(self):
         # scripts/configure.sh requires an installed checkout at ~/.jsh.
         checkout = self.installer_scope_fixture()

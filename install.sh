@@ -10,6 +10,7 @@ fi
 jsh::usage() {
   printf '%s\n' 'Usage: ./install.sh [--dry-run] [--update]' \
     '' 'Install core packages and shell plugins, then link dotfiles and the jsh launcher.' \
+    'Migrate legacy Git profiles only when no profile file or override is present.' \
     'Apps, agents, and system settings are configured separately with make configure.' \
     '' 'Use --update to update core packages and shell plugins.'
 }
@@ -97,8 +98,12 @@ case ${JSH_PLATFORM} in
 esac
 [[ -z ${JSH_DESKTOP} || ${JSH_DESKTOP} == darwin ]] || jsh::info "Detected desktop: ${JSH_DESKTOP}"
 
-# Make the checkout available at the standard path, unless it already lives there.
+# Remember the old checkout before relinking so its profiles remain discoverable.
+previous_checkout=${JSH_ROOT}
 if [[ ! ${HOME}/.jsh -ef ${JSH_ROOT} ]]; then
+  if [[ -d ${HOME}/.jsh ]]; then
+    previous_checkout=$(cd -- "${HOME}/.jsh" && pwd -P)
+  fi
   jsh::link "${JSH_ROOT}" "${HOME}/.jsh"
 fi
 
@@ -108,6 +113,52 @@ if jsh::packages core; then :; else
   jsh::session_close "${status}"
   exit "${status}"
 fi
+
+# Both bin/git and the privacy hooks prefer checkout-local profiles over XDG.
+migrate_git_profiles() {
+  local target=${XDG_CONFIG_HOME:-${HOME}/.config}/jsh/git.json legacy staged
+  [[ -z ${JSH_GIT_PROFILES+x} ]] || return 0
+  [[ ! -e ${JSH_ROOT}/local/git.json && ! -L ${JSH_ROOT}/local/git.json ]] || return 0
+  [[ ! -e ${target} && ! -L ${target} ]] || return 0
+
+  for legacy in "${previous_checkout}/local/git.json" "${JSH_ROOT}/conf/git.json" \
+    "${previous_checkout}/conf/git.json" "${HOME}/.jsh-bak/conf/git.json"; do
+    [[ -f ${legacy} ]] || continue
+    jsh::step check "Git profiles"
+    if [[ -L ${legacy} || ! -O ${legacy} || ! -r ${legacy} ]]; then
+      jsh::notice "Review legacy Git profiles before migrating ${legacy}"
+      return
+    fi
+    if [[ ${JSH_DRY_RUN} == 1 ]] && ! command -v jq >/dev/null 2>&1; then
+      jsh::drift "Git profiles would be checked after installing jq"
+      return
+    fi
+    jsh::need jq || return
+    # Only migrate the legacy metadata schema. Never log JSON or parser diagnostics.
+    if ! jq -se 'length == 1 and (.[0] | keys == ["profiles"]) and
+      (.[0].profiles | type == "object" and length > 0 and all(.[];
+        type == "object" and length > 0 and (keys - ["name","email","user","ssh_key"] == [])
+        and all(.[]; type == "string")))' "${legacy}" >/dev/null 2>&1; then
+      jsh::notice "Review invalid or unsupported Git profiles in ${legacy}"
+      return
+    fi
+    jsh::parents "${target}" || return
+    if [[ ${JSH_DRY_RUN} != 1 ]]; then
+      # Link the private copy into place only if the destination is still absent.
+      (
+        mkdir -p -- "${target%/*}"
+        staged=$(mktemp "${target%/*}/.jsh.XXXXXXXX")
+        trap 'rm -f -- "${staged}"' EXIT
+        cat -- "${legacy}" >"${staged}"
+        ln -- "${staged}" "${target}"
+      )
+    fi
+    jsh::added "Git profiles migrated to ${target}" "Git profiles missing at ${target}"
+    return
+  done
+}
+migrate_git_profiles
+
 if [[ ${JSH_INSTALL_CHILD:-0} != 1 ]]; then
   jsh::session_open || :
 fi
@@ -125,7 +176,7 @@ jsh::step link dotfiles
 while IFS= read -r -d "" source; do
   relative=${source#"${JSH_ROOT}/dotfiles/"}
   case ${relative} in
-    .agents/skills/*) continue ;;
+    .agents/skills/* | .config/jsh/git.json) continue ;;
     .config/xfce4/*) [[ ${JSH_DESKTOP} == xfce ]] || continue ;;
     .local/share/icons/*) [[ ${JSH_PLATFORM} != darwin ]] || continue ;;
     .config/ghostty/linux.conf) [[ ${JSH_PLATFORM} != darwin ]] || continue ;;
