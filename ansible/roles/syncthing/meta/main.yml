@@ -1,0 +1,19 @@
+---
+galaxy_info:
+  author: jsh
+  description: Keep Git metadata local in Syncthing folders
+  license: MIT
+  galaxy_tags:
+    - unprivileged
+  min_ansible_version: "2.21"
+  platforms:
+    - name: MacOSX
+      versions:
+        - all
+    - name: Debian
+      versions:
+        - all
+    - name: EL
+      versions:
+        - all
+dependencies: []

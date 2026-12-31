@@ -6685,6 +6685,100 @@ class AnsibleChecks(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
 
+    def test_syncthing_role_protects_existing_and_future_repositories(self):
+        import http.server
+
+        defaults = ["// my defaults", "!notes", "node_modules"]
+        writes = []
+        scans = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/rest/config/defaults/ignores":
+                    return self.send_error(404)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"lines": defaults}).encode())
+
+            def do_PUT(self):
+                if self.path != "/rest/config/defaults/ignores":
+                    return self.send_error(404)
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                defaults[:] = data["lines"]
+                writes.append(data)
+                self.send_response(200)
+                self.end_headers()
+
+            def do_POST(self):
+                scans.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.tool("syncthing", 'test "$1" = paths && echo "$HOME/config.xml"')
+        (self.home / "config.xml").write_text(
+            '<configuration><folder id="a+b" path="~/My Projects"/><folder id="music" path="~/Music">'
+            '<paused>true</paused><markerName>marker</markerName></folder><folder path="~/Offline"/>'
+            f'<gui><address>127.0.0.1:{server.server_port}</address><apikey>fixture</apikey>'
+            '</gui></configuration>'
+        )
+        projects = self.home / "My Projects"
+        (projects / ".stfolder").mkdir(parents=True)
+        (self.home / "Music/marker").mkdir(parents=True)
+        rules = projects / ".stignore"
+        other = self.home / "Music/.stignore"
+        header = b"// local\r\n#escape=\\\r\n"
+        body = b"!**/HEAD\r\n#include common\r\n\r\n/jsh/.git\r\nnode_modules"
+        rules.write_bytes(header + body)
+        rules.chmod(0o600)
+        (projects / "common").write_text("*.bak\n")
+        site = ROOT / "ansible/site.yml"
+
+        def setup(*args):
+            result = self.playbook(site, "--tags", "syncthing", *args)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Offline", result.stdout)
+            return result.stdout
+
+        self.assertIn("changed=1", setup("--check"))
+        self.assertEqual(rules.read_bytes(), header + body)
+        self.assertFalse(other.exists())
+        self.assertEqual(writes, [])
+        self.assertEqual(scans, [])
+        self.assertIn("changed=1", setup())
+        self.assertEqual(rules.read_bytes(), header + b".git\r\n" + body)
+        self.assertEqual(rules.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(other.read_bytes(), b".git\n")
+        self.assertEqual(defaults, [".git", "// my defaults", "!notes", "node_modules"])
+        before = rules.stat().st_mtime_ns
+        self.assertIn("changed=0", setup())
+        self.assertEqual(rules.stat().st_mtime_ns, before)
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(scans, ["/rest/db/scan?folder=a%2Bb"])
+        self.assertFalse((self.home / "Offline").exists())
+
+    def test_syncthing_role_handles_stopped_daemon_and_existing_rules(self):
+        self.tool("syncthing", 'echo "$HOME/config.xml"')
+        (self.home / "config.xml").write_text(
+            '<configuration><folder id="sync" path="~/Sync"/><gui enabled="false"/></configuration>'
+        )
+        root = self.home / "Sync"
+        (root / ".stfolder").mkdir(parents=True)
+        rules = root / ".stignore"
+        rules.write_text("!**/config\n.git\n*.tmp\n")
+        result = self.playbook(ROOT / "ansible/site.yml", "--tags", "syncthing")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("new folder defaults", result.stdout)
+        self.assertEqual(rules.read_text(), ".git\n!**/config\n*.tmp\n")
+
     def test_obsidian_setup_previews_and_preserves_existing_state(self):
         helper = ROOT / "ansible/roles/apps/files/obsidian/setup.sh"
         fixture = self.home / "fixture"

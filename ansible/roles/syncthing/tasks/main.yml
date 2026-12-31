@@ -1,0 +1,10 @@
+---
+- name: Git metadata stays local in existing and new Syncthing folders
+  syncthing:
+    jsync: "{{ jsh_root }}/bin/jsync"
+  register: syncthing_result
+
+- name: notice
+  ansible.builtin.debug:
+    msg: "{{ item }}"
+  loop: "{{ syncthing_result.notices | default([]) }}"

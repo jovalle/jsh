@@ -17,7 +17,7 @@ jsh::usage() {
     '       scripts/configure.sh [--dry-run] [--update] [--no-sudo] [--list] [ROLE ...]' \
     '' 'With no roles, every setup role runs when the user has admin rights' \
     '(sudo/root on Linux, the admin group on macOS); otherwise only roles that' \
-    'stay in $HOME (agentics) run. Named roles run only those.' \
+    'run without admin access are selected. Named roles run only those.' \
     'Use --no-sudo to limit configuration to unprivileged roles.' \
     '' 'Use --update to update software; Homebrew updates all installed packages and' \
     'removes deprecated or disabled packages. Configuration remains idempotent.'
